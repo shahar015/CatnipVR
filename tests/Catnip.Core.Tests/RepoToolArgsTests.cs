@@ -62,4 +62,51 @@ public class RepoToolArgsTests
         // Stored verbatim: trimming is Build's job, and the value it receives must be the one typed.
         Assert.Equal(baseUrl, parsed.BaseUrl);
     }
+
+    // The fixed two-token stride takes whatever follows a flag as that flag's value, so a dropped
+    // or mistyped value lets the NEXT flag be swallowed as data. The first case below is the one
+    // that matters: it used to parse cleanly, publish an index whose every downloadUrl began
+    // "--verbose/", and exit 0. A wrong index that reports success is worse than any crash.
+    [Theory]
+    [InlineData((object)new[] { "--mods", "d", "--base-url", "--verbose", "--out", "o" })]
+    [InlineData((object)new[] { "--mods", "--base-url", "u", "--out", "o" })]
+    [InlineData((object)new[] { "--mods", "d", "--base-url", "u", "--out", "--force" })]
+    public void ReportsErrorForFlagShapedValue(string[] argv)
+    {
+        var parsed = RepoToolArgs.Parse(argv);
+        Assert.NotNull(parsed.Error);
+        Assert.Contains("missing value for", parsed.Error);
+    }
+
+    // The counterweight to the check above: dashes are ordinary characters in urls and directory
+    // names, and only a LEADING "--" marks a token as a flag.
+    [Theory]
+    [InlineData("my-mods-dir", "https://x.example/my-repo", "out-index.json")]
+    [InlineData("mods", "/my-repo", "index.json")]
+    [InlineData("-mods", "https://x.example/-repo", "-index.json")]
+    public void AcceptsValuesContainingDashes(string mods, string baseUrl, string outPath)
+    {
+        var parsed = RepoToolArgs.Parse(new[] { "--mods", mods, "--base-url", baseUrl, "--out", outPath });
+        Assert.Null(parsed.Error);
+        Assert.Equal(mods, parsed.ModsDirectory);
+        Assert.Equal(baseUrl, parsed.BaseUrl);
+        Assert.Equal(outPath, parsed.OutputPath);
+    }
+
+    // Parse is public Core API, so a null argv has to come back as an ordinary Error like every
+    // other bad input rather than as a NullReferenceException from a property access.
+    [Fact]
+    public void ReportsErrorForNullArgs()
+    {
+        var parsed = RepoToolArgs.Parse(null);
+        Assert.NotNull(parsed.Error);
+    }
+
+    // Same reasoning one level down: a null element must not blow up the loop.
+    [Fact]
+    public void ReportsErrorForNullArgumentValue()
+    {
+        var parsed = RepoToolArgs.Parse(new[] { "--mods", null, "--base-url", "https://x.example", "--out", "o" });
+        Assert.NotNull(parsed.Error);
+    }
 }

@@ -1,3 +1,5 @@
+using System;
+
 namespace Catnip.Core
 {
     public sealed class RepoToolArgs
@@ -13,6 +15,14 @@ namespace Catnip.Core
         public static RepoToolArgs Parse(string[] args)
         {
             var result = new RepoToolArgs();
+            // Parse is public Core API, not only the CLI's entry point: a null argv has to come
+            // back as an ordinary Error like every other bad input, rather than as a
+            // NullReferenceException from the loop's length check.
+            if (args == null)
+            {
+                result.Error = "no arguments";
+                return result;
+            }
             for (var i = 0; i < args.Length; i += 2)
             {
                 if (i + 1 >= args.Length)
@@ -20,11 +30,25 @@ namespace Catnip.Core
                     result.Error = "missing value for " + args[i];
                     return result;
                 }
+                // The stride below always treats the next token as this flag's value, so a value
+                // that was mistyped or left out lets the FOLLOWING flag be swallowed as data:
+                // "--base-url --verbose --out o" would set BaseUrl to "--verbose", satisfy every
+                // later check, and publish an index whose every downloadUrl began "--verbose/"
+                // while exiting 0. A wrong index reported as success is the worst failure this
+                // tool has, so a flag-shaped token in value position is treated as the value being
+                // absent -- which is what it is. Only a LEADING "--" marks a token as a flag;
+                // dashes elsewhere are ordinary characters in urls and directory names.
+                var value = args[i + 1];
+                if (value != null && value.StartsWith("--", StringComparison.Ordinal))
+                {
+                    result.Error = "missing value for " + args[i];
+                    return result;
+                }
                 switch (args[i])
                 {
-                    case "--mods": result.ModsDirectory = args[i + 1]; break;
-                    case "--base-url": result.BaseUrl = args[i + 1]; break;
-                    case "--out": result.OutputPath = args[i + 1]; break;
+                    case "--mods": result.ModsDirectory = value; break;
+                    case "--base-url": result.BaseUrl = value; break;
+                    case "--out": result.OutputPath = value; break;
                     default:
                         result.Error = "unknown argument: " + args[i];
                         return result;

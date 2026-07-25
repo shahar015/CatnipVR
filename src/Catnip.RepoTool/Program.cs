@@ -1,3 +1,4 @@
+using System.Globalization;
 using Catnip.Core;
 
 var parsed = RepoToolArgs.Parse(args);
@@ -30,7 +31,14 @@ try
         return 1;
     }
 
-    var index = RepoIndexBuilder.Build(catmods, parsed.BaseUrl, DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"));
+    // InvariantCulture is not optional here. Without an IFormatProvider this formats under the
+    // maintainer's CurrentCulture, where ":" is the time-SEPARATOR placeholder rather than a colon
+    // and "yyyy" renders in the culture's own calendar: fi-FI yields "20.41.42" (not ISO-8601, and
+    // strict parsers reject it), th-TH yields Buddhist year 2569, ar-SA an UmAlQura date entirely.
+    // This value is stamped into an index every consumer reads, on whatever workstation happened
+    // to publish it, so the timestamp must not depend on that workstation's regional settings.
+    var generatedAtUtc = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+    var index = RepoIndexBuilder.Build(catmods, parsed.BaseUrl, generatedAtUtc);
     File.WriteAllText(parsed.OutputPath, CatnipJson.Serialize(index));
     Console.WriteLine("wrote " + parsed.OutputPath + " with " + index.Mods.Count + " mod(s)");
     return 0;

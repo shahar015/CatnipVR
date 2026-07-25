@@ -1,4 +1,5 @@
 using Catnip.Core;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace Catnip.Core.Tests;
@@ -9,9 +10,10 @@ public class RepoIndexBuilderTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
-    private string MakeCatmod(string id) => MakeCatmod(id, Path.Combine(_dir, id + ".catmod"));
+    private string MakeCatmod(string id, bool withCover = false)
+        => MakeCatmod(id, Path.Combine(_dir, id + ".catmod"), withCover);
 
-    private string MakeCatmod(string id, string outPath)
+    private string MakeCatmod(string id, string outPath, bool withCover = false)
     {
         var src = Path.Combine(_dir, "src-" + id);
         Directory.CreateDirectory(src);
@@ -25,12 +27,16 @@ public class RepoIndexBuilderTests : IDisposable
             Version = "1.2.3",
             Author = "Author of " + id,
             GameVersions = new List<string> { "1.9.24", "1.9.25" },
+            Dependencies = new List<string> { "dep-one-of-" + id, "dep-two-of-" + id },
             ManualUrl = "https://manual.example/" + id,
         };
         File.WriteAllText(Path.Combine(src, "manifest.json"), CatnipJson.Serialize(manifest));
         File.WriteAllText(Path.Combine(src, "sidecar.json"), CatnipJson.Serialize(new SidecarManifest()));
         File.WriteAllBytes(Path.Combine(src, "module.bundle"), new byte[] { 1 });
         File.WriteAllBytes(Path.Combine(src, "Module.dll"), new byte[] { 2 });
+        var coverPath = Path.Combine(src, "cover.png");
+        if (withCover) File.WriteAllBytes(coverPath, new byte[] { 3 });
+        else if (File.Exists(coverPath)) File.Delete(coverPath);
         Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
         CatmodPackage.Pack(src, outPath);
         return outPath;
@@ -54,22 +60,87 @@ public class RepoIndexBuilderTests : IDisposable
         Assert.True(index.Mods[0].FileSizeBytes > 0);
         Assert.Equal("regular", index.Mods[0].ModuleType);
 
-        // All ten mapped fields, since Build is almost entirely field copying: an unasserted
+        // All twelve mapped fields, since Build is almost entirely field copying: an unasserted
         // field is a transposition that ships green.
         var entry = index.Mods[0];
         Assert.Equal("Name of alpha-mod", entry.Name);
         Assert.Equal("1.2.3", entry.Version);
         Assert.Equal("Author of alpha-mod", entry.Author);
         Assert.Equal(new[] { "1.9.24", "1.9.25" }, entry.GameVersions);
+        Assert.Equal(new[] { "dep-one-of-alpha-mod", "dep-two-of-alpha-mod" }, entry.Dependencies);
         Assert.Equal("https://manual.example/alpha-mod", entry.ManualUrl);
         Assert.Equal(new FileInfo(alpha).Length, entry.FileSizeBytes);
+        Assert.False(entry.HasCover);
 
         // Per-mod values must not bleed across entries.
         Assert.Equal("Name of zulu-mod", index.Mods[1].Name);
         Assert.Equal("Author of zulu-mod", index.Mods[1].Author);
+        Assert.Equal(new[] { "dep-one-of-zulu-mod", "dep-two-of-zulu-mod" }, index.Mods[1].Dependencies);
         Assert.Equal("https://example.github.io/repo/zulu-mod.catmod", index.Mods[1].DownloadUrl);
         Assert.Equal(new FileInfo(zulu).Length, index.Mods[1].FileSizeBytes);
         Assert.NotEqual(entry.Sha256, index.Mods[1].Sha256);
+    }
+
+    /// <summary>
+    /// The browser installer cannot resolve or even display a dependency chain if the index does
+    /// not carry it -- without this it would have to download every .catmod to read the manifests.
+    /// Same for the cover: a mod list needs to know a thumbnail exists before it downloads one.
+    /// </summary>
+    [Fact]
+    public void CarriesDependenciesAndCoverSignalIntoTheIndex()
+    {
+        var withCover = MakeCatmod("alpha-mod", withCover: true);
+        var withoutCover = MakeCatmod("zulu-mod", withCover: false);
+        var index = RepoIndexBuilder.Build(
+            new List<string> { withCover, withoutCover }, "https://x.example", "2026-07-25T00:00:00Z");
+
+        Assert.True(index.Mods[0].HasCover);
+        Assert.False(index.Mods[1].HasCover);
+        Assert.Equal(new[] { "dep-one-of-alpha-mod", "dep-two-of-alpha-mod" }, index.Mods[0].Dependencies);
+        Assert.Equal(new[] { "dep-one-of-zulu-mod", "dep-two-of-zulu-mod" }, index.Mods[1].Dependencies);
+
+        // Both must survive the serialized document the installer actually fetches, not just the
+        // in-memory object: NullValueHandling.Ignore would silently drop a null dependencies list.
+        var json = JObject.Parse(CatnipJson.Serialize(index));
+        Assert.Equal(new[] { "dep-one-of-alpha-mod", "dep-two-of-alpha-mod" },
+            json["mods"]![0]!["dependencies"]!.Select(t => t.Value<string>()));
+        Assert.True(json["mods"]![0]!["hasCover"]!.Value<bool>());
+        Assert.False(json["mods"]![1]!["hasCover"]!.Value<bool>());
+    }
+
+    /// <summary>
+    /// A manifest may legally omit dependencies. The key must still be present in the index, as an
+    /// empty array -- an installer should not have to distinguish "no dependencies" from "missing".
+    /// </summary>
+    [Fact]
+    public void MissingDependenciesBecomeAnEmptyArrayNotAMissingKey()
+    {
+        var src = Path.Combine(_dir, "src-nodeps");
+        Directory.CreateDirectory(src);
+        var manifest = new CatmodManifest
+        {
+            Id = "nodeps-mod",
+            Name = "No Deps",
+            Version = "1.0.0",
+            Author = "someone",
+            GameVersions = new List<string> { "1.9.24" },
+            Dependencies = null!,
+        };
+        File.WriteAllText(Path.Combine(src, "manifest.json"), CatnipJson.Serialize(manifest));
+        File.WriteAllText(Path.Combine(src, "sidecar.json"), CatnipJson.Serialize(new SidecarManifest()));
+        File.WriteAllBytes(Path.Combine(src, "module.bundle"), new byte[] { 1 });
+        File.WriteAllBytes(Path.Combine(src, "Module.dll"), new byte[] { 2 });
+        var outPath = Path.Combine(_dir, "nodeps-mod.catmod");
+        CatmodPackage.Pack(src, outPath);
+
+        var index = RepoIndexBuilder.Build(
+            new List<string> { outPath }, "https://x.example", "2026-07-25T00:00:00Z");
+
+        Assert.Empty(index.Mods[0].Dependencies);
+        var deps = JObject.Parse(CatnipJson.Serialize(index))["mods"]![0]!["dependencies"];
+        Assert.NotNull(deps);
+        Assert.Equal(JTokenType.Array, deps!.Type);
+        Assert.Empty(deps);
     }
 
     [Fact]

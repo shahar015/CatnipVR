@@ -14,10 +14,25 @@ namespace Catnip.Core
         [JsonProperty("author")] public string Author { get; set; }
         [JsonProperty("moduleType")] public string ModuleType { get; set; }
         [JsonProperty("gameVersions")] public List<string> GameVersions { get; set; } = new List<string>();
+
+        /// <summary>
+        /// Mod ids this package requires, copied from the manifest. Present in the index so the
+        /// browser installer can resolve -- or merely display -- a dependency chain without first
+        /// downloading every .catmod to read its manifest.
+        /// </summary>
+        [JsonProperty("dependencies")] public List<string> Dependencies { get; set; } = new List<string>();
+
         [JsonProperty("manualUrl")] public string ManualUrl { get; set; }
         [JsonProperty("downloadUrl")] public string DownloadUrl { get; set; }
         [JsonProperty("sha256")] public string Sha256 { get; set; }
         [JsonProperty("fileSizeBytes")] public long FileSizeBytes { get; set; }
+
+        /// <summary>
+        /// Whether the package carries cover.png. A boolean rather than a URL: the cover lives
+        /// inside the archive and this branch publishes no extracted assets, so the flag is what
+        /// lets a mod list decide whether a thumbnail exists at all without a full download.
+        /// </summary>
+        [JsonProperty("hasCover")] public bool HasCover { get; set; }
     }
 
     public sealed class RepoIndex
@@ -89,10 +104,16 @@ namespace Catnip.Core
                     Author = pkg.Manifest.Author,
                     ModuleType = pkg.Manifest.ModuleType,
                     GameVersions = pkg.Manifest.GameVersions,
+                    // Coalesced because ManifestValidator permits a null dependencies list, and a
+                    // null here would be dropped entirely by NullValueHandling.Ignore -- the
+                    // installer would see the key missing on some mods and present on others.
+                    // gameVersions needs no such guard: validation already rejects a null one.
+                    Dependencies = pkg.Manifest.Dependencies ?? new List<string>(),
                     ManualUrl = pkg.Manifest.ManualUrl,
                     DownloadUrl = trimmedBase + "/" + EscapeSegment(fileName),
                     Sha256 = pkg.Sha256Hex,
                     FileSizeBytes = pkg.FileSizeBytes,
+                    HasCover = pkg.HasCover,
                 });
             }
 

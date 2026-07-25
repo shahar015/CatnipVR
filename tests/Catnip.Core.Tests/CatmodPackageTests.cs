@@ -133,6 +133,29 @@ public class CatmodPackageTests : IDisposable
             writer.Write(content);
     }
 
+    /// <summary>An otherwise-valid .catmod with extra entries appended, for the allowlist tests.</summary>
+    private string BuildZipWithExtraEntries(string name, params string[] extraEntryNames)
+    {
+        var path = Path.Combine(_dir, name);
+        using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            AddEntry(zip, CatmodPackage.EntryManifest, CatnipJson.Serialize(ValidManifest()));
+            AddEntry(zip, CatmodPackage.EntrySidecar, CatnipJson.Serialize(new SidecarManifest()));
+            AddEntry(zip, CatmodPackage.EntryBundle, "bundle");
+            AddEntry(zip, CatmodPackage.EntryDll, "dll");
+            foreach (var extra in extraEntryNames)
+                AddEntry(zip, extra, "payload");
+        }
+        return path;
+    }
+
+    private static List<string> ReadEntryNames(string path)
+    {
+        using (var zip = ZipFile.OpenRead(path))
+            return zip.Entries.Select(e => e.FullName).ToList();
+    }
+
     [Fact]
     public void PackRejectsNullLiteralManifest()
     {
@@ -175,6 +198,157 @@ public class CatmodPackageTests : IDisposable
         var errors = CatmodPackage.Validate(path);
         Assert.Contains(errors, e => e.Contains("sidecar.json:"));
         Assert.Throws<CatmodFormatException>(() => CatmodPackage.Read(path));
+    }
+
+    // ---- The archive may contain only the five known entries ----
+
+    /// <summary>
+    /// A .catmod is an internet download that gets extracted onto a headset. Validate previously
+    /// checked only that the four required entries were PRESENT, so an archive carrying any of
+    /// these alongside them returned zero errors.
+    /// </summary>
+    [Theory]
+    [InlineData("../../../../data/local/tmp/evil.so")]
+    [InlineData("..\\..\\windows\\system32\\evil.dll")]
+    [InlineData("extra/nested/payload.dll")]
+    [InlineData("libmalice.so")]
+    [InlineData("manifest.json.bak")]
+    [InlineData("cover.png.exe")]
+    [InlineData("subdir/")]
+    [InlineData("/absolute/evil.so")]
+    public void ReadRejectsEntryOutsideTheAllowlist(string extraEntry)
+    {
+        var path = BuildZipWithExtraEntries("extra-" + Guid.NewGuid().ToString("N") + ".catmod", extraEntry);
+
+        var errors = CatmodPackage.Validate(path);
+
+        // Named, so a user can tell which file to strip. Compared against the name as the archive
+        // stores it, since ZipArchive normalises separators on write.
+        var reported = Assert.Single(errors, e => e.StartsWith("unexpected entry:"));
+        var storedName = ReadEntryNames(path).Single(n => !new[]
+        {
+            CatmodPackage.EntryManifest, CatmodPackage.EntryBundle,
+            CatmodPackage.EntryDll, CatmodPackage.EntrySidecar,
+        }.Contains(n));
+        Assert.Contains(storedName, reported);
+        Assert.Throws<CatmodFormatException>(() => CatmodPackage.Read(path));
+    }
+
+    /// <summary>Several stowaways are each named, not just the first.</summary>
+    [Fact]
+    public void ReadReportsEveryUnexpectedEntry()
+    {
+        var path = BuildZipWithExtraEntries("many-extras.catmod", "a.so", "b/c.dll", "readme.txt");
+
+        var errors = CatmodPackage.Validate(path);
+
+        Assert.Equal(3, errors.Count(e => e.StartsWith("unexpected entry:")));
+        Assert.Contains(errors, e => e.Contains("a.so"));
+        Assert.Contains(errors, e => e.Contains("b/c.dll"));
+        Assert.Contains(errors, e => e.Contains("readme.txt"));
+    }
+
+    /// <summary>
+    /// The other half of the allowlist: it must not over-reject. All five legitimate names --
+    /// including the optional cover -- still validate clean.
+    /// </summary>
+    [Fact]
+    public void AllowlistAcceptsTheFiveKnownEntries()
+    {
+        var outPath = Path.Combine(_dir, "allowlist-ok.catmod");
+        CatmodPackage.Pack(MakeSourceDir(withCover: true), outPath);
+
+        Assert.Equal(
+            new[] { CatmodPackage.EntryManifest, CatmodPackage.EntryBundle,
+                    CatmodPackage.EntryDll, CatmodPackage.EntrySidecar, CatmodPackage.EntryCover }
+                .OrderBy(n => n, StringComparer.Ordinal),
+            ReadEntryNames(outPath).OrderBy(n => n, StringComparer.Ordinal));
+        Assert.Empty(CatmodPackage.Validate(outPath));
+    }
+
+    // ---- The sidecar declares a schema version, and it is honoured ----
+
+    [Fact]
+    public void ReadRejectsUnsupportedSidecarSchemaVersion()
+    {
+        var path = BuildZip("future-sidecar.catmod",
+            CatnipJson.Serialize(ValidManifest()),
+            "{\"schemaVersion\": 99, \"components\": []}");
+
+        var error = Assert.Single(CatmodPackage.Validate(path));
+        Assert.Contains("sidecar.json: schemaVersion 99", error);
+        Assert.Contains("newer version of Catnip", error);
+        Assert.Throws<CatmodFormatException>(() => CatmodPackage.Read(path));
+    }
+
+    /// <summary>
+    /// The reason schemaVersion exists. SidecarFieldKind throws on a member this build does not
+    /// know, so a document from a future converter cannot deserialize -- the version must be read
+    /// first, or the user sees an unintelligible converter error instead of "update your tool".
+    /// </summary>
+    [Fact]
+    public void UnsupportedSidecarVersionIsReportedBeforeUnknownFieldKinds()
+    {
+        var path = BuildZip("future-kinds.catmod",
+            CatnipJson.Serialize(ValidManifest()),
+            "{\"schemaVersion\": 2, \"components\": [{\"id\": \"c-1\", \"fields\": "
+            + "[{\"name\": \"rot\", \"kind\": \"quaternion\", \"value\": {}}]}]}");
+
+        var error = Assert.Single(CatmodPackage.Validate(path));
+        Assert.Contains("sidecar.json: schemaVersion 2", error);
+        Assert.Contains("newer version of Catnip", error);
+        Assert.DoesNotContain("unparseable", error);
+        Assert.DoesNotContain("quaternion", error);
+    }
+
+    /// <summary>A sidecar that omits schemaVersion is version 1, matching SidecarManifest's default.</summary>
+    [Fact]
+    public void SidecarWithoutSchemaVersionIsAcceptedAsVersionOne()
+    {
+        var path = BuildZip("nover-sidecar.catmod",
+            CatnipJson.Serialize(ValidManifest()), "{\"components\": []}");
+
+        Assert.Empty(CatmodPackage.Validate(path));
+        Assert.Equal(1, CatmodPackage.Read(path).Sidecar.SchemaVersion);
+    }
+
+    /// <summary>A malformed schemaVersion still reports as a parse failure, not as a version mismatch.</summary>
+    [Fact]
+    public void MalformedSidecarStillReportsAsUnparseable()
+    {
+        var path = BuildZip("badver-sidecar.catmod",
+            CatnipJson.Serialize(ValidManifest()), "{\"schemaVersion\": \"one\", \"components\": []}");
+
+        Assert.Contains(CatmodPackage.Validate(path), e => e.StartsWith("sidecar.json: unparseable"));
+    }
+
+    // ---- Pack rejects null arguments as the documented failure type ----
+
+    /// <summary>
+    /// Pack documents CatmodFormatException as its failure mode, and the Unity-editor converter
+    /// will catch exactly that. A null argument used to escape as a raw ArgumentNullException from
+    /// Path.Combine -- and a null outputFilePath got far enough to write a complete archive into
+    /// the process's current working directory before failing.
+    /// </summary>
+    [Fact]
+    public void PackRejectsNullArguments()
+    {
+        var src = MakeSourceDir();
+        var cwdBefore = Directory.GetFiles(Directory.GetCurrentDirectory());
+
+        var byDir = Assert.Throws<CatmodFormatException>(
+            () => CatmodPackage.Pack(null!, Path.Combine(_dir, "nullsrc.catmod")));
+        Assert.Contains(byDir.Errors, e => e.Contains("sourceDirectory"));
+
+        var byOut = Assert.Throws<CatmodFormatException>(() => CatmodPackage.Pack(src, null!));
+        Assert.Contains(byOut.Errors, e => e.Contains("outputFilePath"));
+
+        var both = Assert.Throws<CatmodFormatException>(() => CatmodPackage.Pack(null!, null!));
+        Assert.Equal(2, both.Errors.Count);
+
+        // No archive, and no transient ".tmp-<guid>" left in the working directory.
+        Assert.False(File.Exists(Path.Combine(_dir, "nullsrc.catmod")));
+        Assert.Equal(cwdBefore, Directory.GetFiles(Directory.GetCurrentDirectory()));
     }
 
     [WindowsOnlyFact]

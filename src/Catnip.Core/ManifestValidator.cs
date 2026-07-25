@@ -6,8 +6,11 @@ namespace Catnip.Core
 {
     public static class ManifestValidator
     {
-        public static readonly Regex IdRegex = new Regex("^[a-z0-9][a-z0-9-]{1,63}$", RegexOptions.Compiled);
-        public static readonly Regex VersionRegex = new Regex(@"^\d+\.\d+\.\d+$", RegexOptions.Compiled);
+        // Interpreted, not RegexOptions.Compiled: these run a handful of times per manifest, so
+        // the JIT cost of compiling them is never repaid -- and compilation pulls in
+        // Reflection.Emit, which is unavailable under IL2CPP, where this assembly is headed.
+        public static readonly Regex IdRegex = new Regex("^[a-z0-9][a-z0-9-]{1,63}$");
+        public static readonly Regex VersionRegex = new Regex(@"^\d+\.\d+\.\d+$");
 
         public static IReadOnlyList<string> Validate(CatmodManifest manifest)
         {

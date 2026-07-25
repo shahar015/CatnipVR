@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using Newtonsoft.Json;
 
 namespace Catnip.Core
 {
@@ -29,11 +30,32 @@ namespace Catnip.Core
         private static readonly string[] RequiredEntries = { EntryManifest, EntryBundle, EntryDll, EntrySidecar };
 
         /// <summary>
+        /// The complete set of names a .catmod may contain -- the four required entries plus the
+        /// optional cover. Anything else is rejected by <see cref="Validate"/>.
+        /// <para>
+        /// This is the format's security boundary, not a tidiness rule. A .catmod arrives as an
+        /// internet download and is extracted onto a user's headset, so an archive that also
+        /// carries "../../../../data/local/tmp/evil.so", "extra/nested/payload.dll" or a bare
+        /// "libmalice.so" must not validate. Enforcing an exact allowlist here makes "only these
+        /// five files exist" a property of the format rather than a rule every future extractor
+        /// has to remember, and it rejects every traversal-shaped and nested name for free.
+        /// Ordinal comparison: the case-insensitive collision check above already rejects
+        /// "MANIFEST.JSON" alongside "manifest.json", and a lone "MANIFEST.JSON" is not one of
+        /// these five names.
+        /// </para>
+        /// </summary>
+        private static readonly string[] AllowedEntries =
+            { EntryManifest, EntryBundle, EntryDll, EntrySidecar, EntryCover };
+
+        /// <summary>
         /// Upper bound on a JSON entry's decompressed size. Real manifests and sidecars are
         /// kilobytes; the cap stops a highly compressible entry from exhausting memory when
         /// Validate is pointed at an untrusted download.
         /// </summary>
         public const int MaxJsonEntryBytes = 1024 * 1024;
+
+        /// <summary>The only sidecar schemaVersion this build can interpret.</summary>
+        public const int SidecarSchemaVersion = 1;
 
         public CatmodManifest Manifest { get; private set; }
         public SidecarManifest Sidecar { get; private set; }
@@ -47,6 +69,17 @@ namespace Catnip.Core
         public static CatmodManifest Pack(string sourceDirectory, string outputFilePath)
         {
             var errors = new List<string>();
+
+            // Guarded up front so a null argument surfaces as the documented failure type. Without
+            // these, Path.Combine throws a raw ArgumentNullException past every caller that catches
+            // CatmodFormatException (the Unity-editor converter passes a computed path), and a null
+            // outputFilePath got far enough to write a complete archive named ".tmp-<guid>" into the
+            // process's current working directory before failing and cleaning up.
+            if (sourceDirectory == null) errors.Add("sourceDirectory: must not be null");
+            if (outputFilePath == null) errors.Add("outputFilePath: must not be null");
+            if (errors.Count > 0)
+                throw new CatmodFormatException(errors);
+
             foreach (var entry in RequiredEntries)
                 if (!File.Exists(Path.Combine(sourceDirectory, entry)))
                     errors.Add("missing required file: " + entry);
@@ -200,6 +233,14 @@ namespace Catnip.Core
                                            + "\" and \"" + e.FullName + "\"");
                             else
                                 folded.Add(e.FullName, e.FullName);
+
+                            // Closed allowlist, not just "the required entries are present": see
+                            // AllowedEntries. Checking only presence let a package smuggle any
+                            // number of extra payloads past Validate.
+                            if (Array.IndexOf(AllowedEntries, e.FullName) < 0)
+                                errors.Add("unexpected entry: \"" + e.FullName
+                                           + "\" (a .catmod may contain only "
+                                           + string.Join(", ", AllowedEntries) + ")");
                         }
 
                         foreach (var required in RequiredEntries)
@@ -209,7 +250,7 @@ namespace Catnip.Core
                             return null;
 
                         manifest = DeserializeEntry<CatmodManifest>(zip, EntryManifest, errors);
-                        sidecar = DeserializeEntry<SidecarManifest>(zip, EntrySidecar, errors);
+                        sidecar = ReadSidecar(zip, errors);
                         if (manifest != null)
                             errors.AddRange(ManifestValidator.Validate(manifest));
                         if (errors.Count > 0)
@@ -251,6 +292,87 @@ namespace Catnip.Core
 
         private static T DeserializeEntry<T>(ZipArchive zip, string entryName, List<string> errors) where T : class
         {
+            string json;
+            if (!TryReadEntryJson(zip, entryName, errors, out json))
+                return null;
+            return ParseJson<T>(json, entryName, errors);
+        }
+
+        /// <summary>
+        /// Reads sidecar.json, checking its declared schemaVersion <em>before</em> binding the
+        /// document to <see cref="SidecarManifest"/>.
+        /// <para>
+        /// The order is the whole point. <see cref="SidecarFieldKind"/> is a deliberately closed
+        /// enum whose converter throws on a member it does not recognise, so a sidecar written by
+        /// a newer converter fails to deserialize at all -- checking schemaVersion on the parsed
+        /// object would only ever see documents that already parsed, making the field inert. The
+        /// probe binds the version alone (unknown JSON properties are skipped, never converted),
+        /// so the user gets "this package needs a newer Catnip" rather than
+        /// 'sidecar.json: unparseable (Error converting value "quaternion" ...)'.
+        /// </para>
+        /// </summary>
+        private static SidecarManifest ReadSidecar(ZipArchive zip, List<string> errors)
+        {
+            string json;
+            if (!TryReadEntryJson(zip, EntrySidecar, errors, out json))
+                return null;
+
+            long declared;
+            if (TryGetDeclaredSidecarSchemaVersion(json, out declared)
+                && declared != SidecarSchemaVersion)
+            {
+                errors.Add(EntrySidecar + ": schemaVersion " + declared
+                           + " is not supported (this build reads " + SidecarSchemaVersion
+                           + "); the package needs a newer version of Catnip");
+                return null;
+            }
+
+            return ParseJson<SidecarManifest>(json, EntrySidecar, errors);
+        }
+
+        /// <summary>
+        /// Binds only sidecar.json's schemaVersion. Returns false when the value is absent, not a
+        /// number, or the document does not bind at all -- in every one of those cases the caller
+        /// falls through to the strict parse so the existing "empty"/"unparseable" errors stand.
+        /// </summary>
+        private static bool TryGetDeclaredSidecarSchemaVersion(string json, out long version)
+        {
+            version = SidecarSchemaVersion;
+            try
+            {
+                // Deserialized through CatnipJson so the MaxDepth cap applies to this read too.
+                var probe = CatnipJson.Deserialize<SidecarVersionProbe>(json);
+                if (probe == null) return false;
+                version = probe.SchemaVersion;
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Just enough of sidecar.json to read its declared version. Newtonsoft skips JSON
+        /// properties with no matching member instead of converting their values, so this binds
+        /// cleanly even when "components" contains a field kind this build cannot represent.
+        /// The default mirrors <see cref="SidecarManifest.SchemaVersion"/>, so a document that
+        /// omits the property is treated as version 1 by both.
+        /// </summary>
+        private sealed class SidecarVersionProbe
+        {
+            [JsonProperty("schemaVersion")] public long SchemaVersion { get; set; }
+
+            public SidecarVersionProbe()
+            {
+                SchemaVersion = SidecarSchemaVersion;
+            }
+        }
+
+        /// <summary>Reads one JSON entry's decompressed text under the size cap.</summary>
+        private static bool TryReadEntryJson(ZipArchive zip, string entryName, List<string> errors, out string json)
+        {
+            json = null;
             var entry = zip.GetEntry(entryName);
             try
             {
@@ -260,19 +382,33 @@ namespace Catnip.Core
                 if (entry.Length > MaxJsonEntryBytes)
                 {
                     errors.Add(TooLargeError(entryName));
-                    return null;
+                    return false;
                 }
 
-                string json;
+                string text;
                 using (var entryStream = entry.Open())
                 {
-                    if (!TryReadBoundedText(entryStream, MaxJsonEntryBytes, out json))
+                    if (!TryReadBoundedText(entryStream, MaxJsonEntryBytes, out text))
                     {
                         errors.Add(TooLargeError(entryName));
-                        return null;
+                        return false;
                     }
                 }
 
+                json = text;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                errors.Add(entryName + ": unparseable (" + ex.Message + ")");
+                return false;
+            }
+        }
+
+        private static T ParseJson<T>(string json, string entryName, List<string> errors) where T : class
+        {
+            try
+            {
                 var value = CatnipJson.Deserialize<T>(json);
                 if (value == null) errors.Add(entryName + ": empty");
                 return value;

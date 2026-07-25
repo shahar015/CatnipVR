@@ -64,16 +64,25 @@ the PC first, manage mod-folder files, collect logs, write the safe-mode flag.
 
 ### 3. Catnip-bridge (C# MelonLoader mod inside the game)
 
-Replicates the PC version's mod-loading behavior on every launch:
+**Revised after P0 recon (see "P0 recon results" below).** The Quest build ships the
+complete PC mod loader; it is only starved of inputs by two platform-service stubs. So
+the bridge *feeds* the game's own loader rather than reimplementing it:
 
-1. Scan the mod folder for `.catmod` packages.
-2. Per package: load the DLL into the hosted .NET runtime; inject its component
-   classes into IL2CPP via Il2CppInterop ClassInjector; load the Android AssetBundle;
-   reattach scripts per the sidecar manifest (see "Script reattachment"); register
-   the resulting module with the game's internal mod-manager code so it appears
-   natively in Free Play / missions.
-3. Isolation: each package's load is wrapped so one bad mod is skipped and reported,
+1. Harmony-patch `AbstractServices.GetModSource()` to return `ModSourceEnum.Local` and
+   `AbstractServices.GetModFolders()` to return the catnip mods directory. The game's
+   `ModManager.CheckAndLoadMods` → `LoadMod` → `LoadModAssetBundles` path then runs
+   unmodified, including shader replacement, prefab wiring, and module registration.
+2. Supply the managed side ourselves: `Mod.LoadModAssemblies()` cannot work under
+   IL2CPP (AOT, no JIT to execute a mod DLL), so the bridge injects each module's
+   component types via Il2CppInterop `ClassInjector` and neutralises the game's own
+   assembly-loading call so it cannot abort the load.
+3. Reattach scripts per the sidecar manifest (see "Script reattachment").
+4. Isolation: each package's load is wrapped so one bad mod is skipped and reported,
    never a crash loop. A safe-mode flag file skips all mods.
+
+Restoring the mod sources is expected to re-enable the in-game mod UI as a side
+effect, since `ShouldShowModBrochure()` gates on `ModsFound()`, which is false today
+purely because no mod source exists.
 
 ### 4. Conversion pipeline + mod repository (offline/CI)
 
@@ -148,6 +157,54 @@ Unity version (checked in Phase 0).
 - **P4 — Web app:** MBF-style patch + install experience replacing dev scripts.
 - **P5 — Polish / community release:** only if the user opts to ship publicly
   (adds distribution, support, and maintenance considerations).
+
+## P0 recon results (2026-07-26) — GO
+
+Performed against the installed Quest build (v87 / 1.10.15) on a Quest 3, using
+Cpp2IL (`diffable-cs` + `isil`) plus live `adb logcat` observation.
+
+**Environment (confirmed):** Unity 2022.3.62f3, IL2CPP, arm64-v8a only, stripping
+enabled, Android 14. Persistent path is
+`/sdcard/Android/data/com.steelcrategames.keeptalkingandnobodyexplodes/files`, and
+note it is **case-insensitive** (`mods` and `Mods` are one directory).
+
+**The mod system is present, not stripped.** `Assembly-CSharp` contains the full PC
+loader — `ModManager` (`CheckAndLoadMods`, `LoadMod`, `LoadModAssetBundles`,
+`AddModContent`, `GetModPathsFromFolder`), `Mod` (`LoadBundle`, `AddModTypes`,
+`ReplaceShaders`, `AddMissions`), `ModInfo`, `ModSourceEnum { Invalid, Local,
+SteamWorkshop }`, the whole `ModManager*` UI family, and `KMFramework.dll` as its own
+assembly. The device even writes `modSettings.xml` (`<DisabledModPaths />`) at
+`files/`.
+
+**Why nothing loads — the entire gate is two stubs.** Neither `ServicesOculus` nor
+`ServicesAndroid` overrides them, and no other type in the binary does either:
+
+| Method | Quest behaviour (from ISIL) | Needs to be |
+| --- | --- | --- |
+| `AbstractServices.GetModSource()` | `Move W0, W31; Return` — returns `0` = `Invalid` | `Local` (1) |
+| `AbstractServices.GetModFolders()` | allocates and returns an empty `List<string>` | the catnip mods dir |
+
+Downstream consequences observed live: a probe mod planted at `files/mods/CatnipProbe`
+was never read; a full clean boot into gameplay produced no mod phase between the
+title scene and the setup room; and no mod UI appears in any binder or the freeplay
+suitcase — consistent with `ShouldShowModBrochure()` gating on `ModsFound()`.
+
+**Also learned:**
+
+- Mods do **not** load at boot in the shipping path. The only real caller of
+  `CheckAndLoadMods` is `ModManagerState.LoadModsAndShowManualInstructions` (the
+  in-game Mod Manager screen, reachable from `SetupMenuPage`/`SetupRoom`); the other
+  caller, `BrianTestLoadingManager`, is a self-referential dev harness.
+- The game routes its own logging through log4net, which throws on Android
+  (`ConfigurationManager` unsupported), so **absence of mod lines in logcat is weak
+  evidence** — prefer behavioural probes over log greps.
+- The game pauses immediately on `HMDUnmounted`, so any on-device test needs the
+  headset actually worn or it silently proves nothing.
+- Cpp2IL `dll_il_recovery` yields `throw null` bodies for these methods; the `isil`
+  output is what carries real instruction-level behaviour on AOT arm64.
+
+**Still unproven (needs hardware):** MelonLoader Android booting on Unity 2022.3.62f3
+IL2CPP arm64, and the script-reattachment core.
 
 ## Carried-forward constraints (from the Core packaging slice)
 

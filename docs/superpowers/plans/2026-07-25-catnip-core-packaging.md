@@ -371,7 +371,11 @@ git commit -m "feat: add manifest validation rules"
 
 **Interfaces:**
 - Consumes: `CatnipJson` (Task 1).
-- Produces: `SidecarManifest { SchemaVersion:int, Components:List<SidecarComponent> }`; `SidecarComponent { GameObjectPath:string, TypeName:string, Fields:List<SidecarField> }`; `SidecarField { Name:string, Kind:SidecarFieldKind, Value:JToken }`; `enum SidecarFieldKind { Null, Boolean, Number, String, Enum, AssetRef, ObjectPath, ComponentRef, Array }`. The converter (later plan) writes this; the bridge (later plan) replays it. This task defines shape + JSON round-trip only — no behavior.
+- Produces: `SidecarManifest { SchemaVersion:int, Components:List<SidecarComponent> }`; `SidecarComponent { Id:string, GameObjectPath:string, TypeName:string, Enabled:bool (default true), Fields:List<SidecarField> }`; `SidecarField { Name:string, Kind:SidecarFieldKind, ElementKind:SidecarFieldKind? (array element encoding; omitted otherwise), Value:JToken }`; `SidecarComponentRef { ComponentId:string }` (canonical payload for a `ComponentRef` field's `Value`, written via `JObject.FromObject` and read via `ToObject<SidecarComponentRef>()`); `enum SidecarFieldKind { Null, Boolean, Number, String, Enum, AssetRef, ObjectPath, ComponentRef, Array, Object }`. The converter (later plan) writes this; the bridge (later plan) replays it. This task defines shape + JSON round-trip only — no behavior.
+
+  **Wire-format rules (binding on later plans):** `SidecarFieldKind` is serialized by an enum-level `StringEnumConverter`, which *throws* on an unrecognized name — so members may only be appended, never reordered or renamed, and `Null` must stay first (a default-initialized `Kind` means "no value"). `SidecarField.Value` pins `NullValueHandling.Include` so a `Null`-kind field loads as a `JTokenType.Null` token rather than a CLR null. `SidecarComponent.Id` is the addressing key — `GameObjectPath` alone is not unique (N same-type components per GameObject; sibling GameObjects may share a name).
+
+  **Known gap, deliberately out of scope here:** `Id` uniqueness and `ComponentId` resolvability are unenforced. A converter emitting duplicate or dangling ids serializes cleanly and misresolves at runtime. Likewise, a hand-written document that *omits* the `value` key (rather than writing explicit `null`) still loads as a CLR null — `Include` governs nulls, not missing members. Both belong to a future sidecar-validator task, not to this shape-only model.
 
 - [ ] **Step 1: Write the failing test**
 

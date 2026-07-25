@@ -121,6 +121,18 @@ namespace Catnip.Core
                 TryDelete(tempPath);
                 throw new CatmodFormatException(new List<string> { "cannot write package: " + ex.Message });
             }
+            catch (ArgumentException ex)
+            {
+                // Malformed output path (null character, reserved name, empty segment). Surfaces
+                // as the documented failure type rather than a raw throw through a public API.
+                TryDelete(tempPath);
+                throw new CatmodFormatException(new List<string> { "cannot write package: " + ex.Message });
+            }
+            catch (NotSupportedException ex)
+            {
+                TryDelete(tempPath);
+                throw new CatmodFormatException(new List<string> { "cannot write package: " + ex.Message });
+            }
             return manifest;
         }
 
@@ -165,13 +177,30 @@ namespace Catnip.Core
                     // were just validated, and to avoid reopening the file twice more.
                     using (var zip = new ZipArchive(stream, ZipArchiveMode.Read, true))
                     {
-                        // A zip may legally carry two entries with the same name. GetEntry returns
-                        // the first while a typical extract-all loop lets the last one win, so a
-                        // package could validate on one payload and deploy another.
+                        // Two distinct hazards, reported separately.
+                        //  - Exact duplicates: a zip may legally carry two entries with the same
+                        //    name. GetEntry returns the first while a typical extract-all loop
+                        //    lets the last one win, so a package could validate on one payload
+                        //    and deploy another.
+                        //  - Case-insensitive collisions: "Module.dll" and "module.dll" are
+                        //    distinct per the zip spec but the same file once extracted onto
+                        //    Windows or macOS, where one silently overwrites the other.
                         var seen = new HashSet<string>(StringComparer.Ordinal);
+                        var folded = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                         foreach (var e in zip.Entries)
+                        {
                             if (!seen.Add(e.FullName))
+                            {
                                 errors.Add("duplicate entry: " + e.FullName);
+                                continue;
+                            }
+                            string collidesWith;
+                            if (folded.TryGetValue(e.FullName, out collidesWith))
+                                errors.Add("entry names differ only by case: \"" + collidesWith
+                                           + "\" and \"" + e.FullName + "\"");
+                            else
+                                folded.Add(e.FullName, e.FullName);
+                        }
 
                         foreach (var required in RequiredEntries)
                             if (zip.GetEntry(required) == null)
@@ -274,6 +303,15 @@ namespace Catnip.Core
         /// <summary>
         /// Reads a decompressed entry into memory, aborting past <paramref name="maxBytes"/> so a
         /// zip bomb cannot exhaust memory inside Validate. Returns false if the cap is exceeded.
+        /// <para>
+        /// DO NOT REMOVE AS DEAD CODE. On .NET this counter never trips: ZipArchive stops the
+        /// entry stream at the length declared in the central directory, and DeserializeEntry
+        /// already rejects a declared length over the cap, so an understated length yields a
+        /// truncated read rather than a runaway one. That truncation is a .NET implementation
+        /// detail, not a zip-spec guarantee -- this assembly is netstandard2.0 and also loads
+        /// into Mono/IL2CPP inside the game, where the archive implementation may hand back
+        /// every decompressed byte. Unreachable on one runtime, load-bearing on another.
+        /// </para>
         /// </summary>
         private static bool TryReadBoundedText(Stream stream, int maxBytes, out string text)
         {

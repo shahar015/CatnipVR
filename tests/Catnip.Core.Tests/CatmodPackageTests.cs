@@ -322,6 +322,40 @@ public class CatmodPackageTests : IDisposable
         Assert.Throws<CatmodFormatException>(() => CatmodPackage.Read(path));
     }
 
+    [Fact]
+    public void ReadRejectsEntryNamesDifferingOnlyByCase()
+    {
+        var path = Path.Combine(_dir, "casecollide.catmod");
+        using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            AddEntry(zip, CatmodPackage.EntryManifest, CatnipJson.Serialize(ValidManifest()));
+            AddEntry(zip, CatmodPackage.EntrySidecar, CatnipJson.Serialize(new SidecarManifest()));
+            AddEntry(zip, CatmodPackage.EntryBundle, "bundle");
+            AddEntry(zip, CatmodPackage.EntryDll, "dll");
+            // Distinct per the zip spec, the same file once extracted on Windows or macOS.
+            AddEntry(zip, "module.dll", "impostor");
+        }
+
+        var errors = CatmodPackage.Validate(path);
+        Assert.Contains(errors, e => e.Contains("differ only by case")
+                                     && e.Contains("Module.dll") && e.Contains("module.dll"));
+        // The case collision is reported on its own, not as an exact duplicate.
+        Assert.DoesNotContain(errors, e => e.StartsWith("duplicate entry:"));
+        Assert.Throws<CatmodFormatException>(() => CatmodPackage.Read(path));
+    }
+
+    [Fact]
+    public void PackFailsCleanlyOnMalformedOutputPath()
+    {
+        // Built by concatenation: Path.Combine's own validation would pre-empt the test.
+        var badPath = _dir + Path.DirectorySeparatorChar + "bad\0name.catmod";
+
+        var ex = Assert.Throws<CatmodFormatException>(() => CatmodPackage.Pack(MakeSourceDir(), badPath));
+        Assert.Contains(ex.Errors, e => e.Contains("cannot write package"));
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp-*"));
+    }
+
     // ---- A thrown CatmodFormatException always carries a reason ----
 
     [Fact]

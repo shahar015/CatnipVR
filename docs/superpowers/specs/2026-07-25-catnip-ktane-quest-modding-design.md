@@ -206,6 +206,45 @@ suitcase — consistent with `ShouldShowModBrochure()` gating on `ModsFound()`.
 **Still unproven (needs hardware):** MelonLoader Android booting on Unity 2022.3.62f3
 IL2CPP arm64, and the script-reattachment core.
 
+## Installer form factor — decided 2026-07-26
+
+**v1 stays the PC web app** (WebUSB + ADB), as originally chosen. P0 changed nothing
+about the intended end-user experience: plug in the Quest, open the site, click patch,
+pick mods, install. All of the complexity found during recon — the two service stubs,
+the loader deadlock, the runtime choice — is builder-side and invisible to users.
+
+**Bonus from P0:** restoring the mod sources should also re-enable KTaNE's own in-game
+Mod Manager (it hides itself only because `ModsFound()` is false), giving in-headset
+enable/disable for free.
+
+**On a Quest-only (PC-free) installer** — possible but deliberately deferred. Precedent
+exists: BMBF was an on-device patcher, and LemonLoader already ships
+`com.lavagang.melonloader.installer.apk`. The two halves differ sharply in difficulty:
+
+- *Patching the game* is hard on-device — needs `REQUEST_INSTALL_PACKAGES`, a system
+  install dialog rendered as a 2D panel in VR, and an uninstall first (signature
+  changes), which wipes save data unless the app backs it up and restores it.
+- *Installing mods* is trivial on-device — a `.catmod` is a file copied into a folder.
+
+Since patching is once-per-game-update and installing mods is the recurring action, the
+realistic target is **PC once, Quest forever after**. Note that even a fully on-device
+catnip needs a PC or SideQuest to bootstrap its own APK, so "never touch a PC" is not
+honestly reachable. Nothing in the `.catmod` format, the index, or the bridge assumes
+*who* copies the files, so an on-device front-end can be added later without redoing the
+foundation. Revisit after P2, when we know how often repatching is actually needed.
+
+## Scope: game provenance
+
+catnip patches whichever copy of the game is installed; it does not inspect provenance.
+The project does **not** add support, compatibility work, or testing for pirated
+repacks, and does not advertise such support.
+
+There is also a hard technical reason to avoid them: the VRP repack used during early
+recon injects `libfrda.so` (Frida) into the process, which collides with MelonLoader's
+own dobby hooks and is the leading unexplained suspect for the P1 deadlock. **Always
+develop and test against a legitimately owned, unmodified build** — repacks confound
+every result.
+
 ## Carried-forward constraints (from the Core packaging slice)
 
 The first implementation slice (`Catnip.Core` + `catnip-repo`, plan

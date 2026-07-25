@@ -100,6 +100,16 @@ Hard-won lessons. Ignoring these produces confident wrong conclusions.
   rebuild is skipped and tests run against a stale DLL. Touch the file or build
   `--no-incremental` before trusting any revert-and-verify check.
 
+## Game provenance
+
+catnip patches whichever copy of the game is installed and does not inspect provenance.
+Do **not** add support, compatibility shims, or testing for pirated repacks.
+
+Independently of that: always develop and test against a legitimately owned, unmodified
+build. The VRP repack used in early recon injects `libfrda.so` (Frida), which collides
+with MelonLoader's dobby hooks and is the leading suspect for the P1 deadlock. Repacks
+confound results — treat any finding from one as provisional.
+
 ## Scope discipline
 
 Public distribution of converted modules is **out of scope**. Only ~1.5% of the ~2,477

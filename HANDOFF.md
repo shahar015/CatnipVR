@@ -117,9 +117,14 @@ prefab wiring, and registration, the two service stubs could plausibly be patche
    (49 threads) to find the blocking frame. `debuggerd -b <pid>` if permitted, otherwise
    thread `stat`/`wchan` via `/proc/<pid>/task/*`. Determine whether it blocks on a lock,
    a synchronous network call, or the `libfrda` Frida hooks the base APK already injects.
-2. Note the base APK is a VRP repack containing `libfrda.so` + `libscript.so` (Frida
-   injection). **Two hooking frameworks in one process is a plausible deadlock source**
-   and was never ruled out. Testing against a clean store build would isolate it.
+2. **Do this before the deep debugging — it may answer everything in one step.** The base
+   APK used for all testing so far is a VRP repack containing `libfrda.so` +
+   `libscript.so` (Frida injection). MelonLoader injects its own hooks via dobby. **Two
+   hooking frameworks in one process is a classic deadlock source, and it was never
+   ruled out** — so every result from the patched-build session is confounded by it.
+   The user owns the game legitimately; installing the clean store build and patching
+   *that* is the single cleanest experiment available. If MelonLoader boots on a clean
+   build, the bug is found immediately and the thread-backtrace work is unnecessary.
 3. If structural → Scotland2 fallback; start by proving a native hook can make
    `GetModSource()` return `Local` and `GetModFolders()` return a real path, then see
    whether the game's own loader picks up a mod folder.

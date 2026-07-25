@@ -87,8 +87,9 @@ versioned `.catmod`, publish to a GitHub-hosted repo with a static `index.json`
 
 Zip containing:
 
-- `manifest.json` — id, name, version, author, module type (regular/needy), target
-  game version(s), dependencies, manual URL
+- `manifest.json` — id, name, version, author, module type (v1: regular only;
+  "needy" value reserved for post-v1), target game version(s), dependencies,
+  manual URL
 - `module.bundle` — Android AssetBundle
 - `Module.dll` — recompiled managed code
 - `sidecar.json` — script-reattachment manifest (see below)

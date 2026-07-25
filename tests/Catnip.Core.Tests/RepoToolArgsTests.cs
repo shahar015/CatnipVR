@@ -30,4 +30,36 @@ public class RepoToolArgsTests
     {
         Assert.NotNull(RepoToolArgs.Parse(argv).Error);
     }
+
+    // A base url that is nothing but whitespace and slashes is the one bad value that survives the
+    // "is it null" check and reaches RepoIndexBuilder.Build, where it throws ArgumentException.
+    // Catching it here turns a crash into an ordinary usage error, and does so where it is
+    // unit-testable rather than only at the CLI edge.
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("/")]
+    [InlineData("///")]
+    public void ReportsErrorForBlankBaseUrl(string baseUrl)
+    {
+        var parsed = RepoToolArgs.Parse(new[] { "--mods", "d", "--base-url", baseUrl, "--out", "o" });
+        // Not merely non-null: "missing required arguments" would also be non-null, and would mean
+        // the guard never ran and the value was rejected for the wrong reason.
+        Assert.NotNull(parsed.Error);
+        Assert.Contains("--base-url", parsed.Error);
+    }
+
+    // "/repo" is a root-relative base that Task 5's Build deliberately accepts, so the guard must
+    // not be so eager that it takes this with it.
+    [Theory]
+    [InlineData("/repo")]
+    [InlineData("https://x.example")]
+    [InlineData("https://x.example/repo/")]
+    public void AcceptsNonBlankBaseUrls(string baseUrl)
+    {
+        var parsed = RepoToolArgs.Parse(new[] { "--mods", "d", "--base-url", baseUrl, "--out", "o" });
+        Assert.Null(parsed.Error);
+        // Stored verbatim: trimming is Build's job, and the value it receives must be the one typed.
+        Assert.Equal(baseUrl, parsed.BaseUrl);
+    }
 }

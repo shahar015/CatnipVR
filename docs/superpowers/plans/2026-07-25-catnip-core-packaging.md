@@ -1055,11 +1055,11 @@ public class RepoToolArgsTests
     }
 
     [Theory]
-    [InlineData(new string[0])]
-    [InlineData(new[] { "--mods", "dir" })]
-    [InlineData(new[] { "--mods", "dir", "--base-url", "https://x.example" })]
-    [InlineData(new[] { "--mods", "dir", "--base-url", "https://x.example", "--out" })]
-    [InlineData(new[] { "--unknown", "x", "--mods", "d", "--base-url", "u", "--out", "o" })]
+    [InlineData((object)new string[0])]
+    [InlineData((object)new[] { "--mods", "dir" })]
+    [InlineData((object)new[] { "--mods", "dir", "--base-url", "https://x.example" })]
+    [InlineData((object)new[] { "--mods", "dir", "--base-url", "https://x.example", "--out" })]
+    [InlineData((object)new[] { "--unknown", "x", "--mods", "d", "--base-url", "u", "--out", "o" })]
     public void ReportsErrorForBadArguments(string[] argv)
     {
         Assert.NotNull(RepoToolArgs.Parse(argv).Error);
@@ -1178,7 +1178,10 @@ New-Item -ItemType Directory -Force "$tmp/mods" | Out-Null
 dotnet run --project src/Catnip.RepoTool -- --mods "$tmp/mods" --base-url https://x.example --out "$tmp/index.json"
 # Expected: exit code 1, "error: no .catmod files in ..."
 dotnet run --project src/Catnip.RepoTool -- --oops
-# Expected: exit code 1, "error: unknown argument: --oops" followed by the usage line
+# Expected: exit code 1, "error: missing value for --oops" followed by the usage line.
+# (Not "unknown argument" — the `i + 1 >= args.Length` check runs before the switch,
+#  so a lone trailing token never reaches the default arm. Use `--oops x` to see
+#  "error: unknown argument: --oops".)
 Remove-Item -Recurse -Force $tmp
 ```
 

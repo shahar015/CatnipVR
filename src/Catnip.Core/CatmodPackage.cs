@@ -50,6 +50,10 @@ namespace Catnip.Core
                 try
                 {
                     manifest = CatnipJson.Deserialize<CatmodManifest>(File.ReadAllText(manifestPath));
+                    // A file containing the literal "null" deserializes to null without throwing.
+                    // Without this the manifest would skip validation entirely and Pack would
+                    // write a package and return null from a non-nullable contract.
+                    if (manifest == null) errors.Add("manifest.json: empty");
                 }
                 catch (Exception ex)
                 {
@@ -143,7 +147,19 @@ namespace Catnip.Core
             }
             catch (InvalidDataException)
             {
+                // Malformed archive -- kept distinct from the I/O failures below, since
+                // "the bytes are wrong" and "we could not read the bytes" need different fixes.
                 errors.Add("not a valid zip archive");
+                return null;
+            }
+            catch (IOException ex)
+            {
+                errors.Add("cannot read file: " + ex.Message);
+                return null;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                errors.Add("cannot read file: " + ex.Message);
                 return null;
             }
         }

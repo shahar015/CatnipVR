@@ -9,7 +9,9 @@ public class RepoIndexBuilderTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
-    private string MakeCatmod(string id)
+    private string MakeCatmod(string id) => MakeCatmod(id, Path.Combine(_dir, id + ".catmod"));
+
+    private string MakeCatmod(string id, string outPath)
     {
         var src = Path.Combine(_dir, "src-" + id);
         Directory.CreateDirectory(src);
@@ -25,7 +27,7 @@ public class RepoIndexBuilderTests : IDisposable
         File.WriteAllText(Path.Combine(src, "sidecar.json"), CatnipJson.Serialize(new SidecarManifest()));
         File.WriteAllBytes(Path.Combine(src, "module.bundle"), new byte[] { 1 });
         File.WriteAllBytes(Path.Combine(src, "Module.dll"), new byte[] { 2 });
-        var outPath = Path.Combine(_dir, id + ".catmod");
+        Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
         CatmodPackage.Pack(src, outPath);
         return outPath;
     }
@@ -58,6 +60,47 @@ public class RepoIndexBuilderTests : IDisposable
         Assert.Contains("same-mod", ex.Message);
     }
 
+    /// <summary>
+    /// Distinct ids are not enough: downloadUrl is built from the file's base name, so two mods
+    /// packaged under the same name in different directories would publish one URL for two
+    /// entries and fail sha256 verification on a headset.
+    /// </summary>
+    [Fact]
+    public void RejectsCollidingFileNames()
+    {
+        var a = MakeCatmod("alpha-mod", Path.Combine(_dir, "out-a", "module.catmod"));
+        var b = MakeCatmod("zulu-mod", Path.Combine(_dir, "out-b", "module.catmod"));
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => RepoIndexBuilder.Build(new List<string> { a, b }, "https://x.example", "2026-07-25T00:00:00Z"));
+        Assert.Contains("module.catmod", ex.Message);
+        Assert.Contains("alpha-mod", ex.Message);
+        Assert.Contains("zulu-mod", ex.Message);
+    }
+
+    /// <summary>Case-only differences collide too: these become URL path segments and land on case-insensitive filesystems.</summary>
+    [Fact]
+    public void RejectsFileNamesDifferingOnlyByCase()
+    {
+        var a = MakeCatmod("alpha-mod", Path.Combine(_dir, "out-a", "module.catmod"));
+        var b = MakeCatmod("zulu-mod", Path.Combine(_dir, "out-b", "Module.catmod"));
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => RepoIndexBuilder.Build(new List<string> { a, b }, "https://x.example", "2026-07-25T00:00:00Z"));
+        Assert.Contains("Module.catmod", ex.Message);
+        Assert.Contains("module.catmod", ex.Message);
+    }
+
+    [Fact]
+    public void EscapesFileNameInDownloadUrl()
+    {
+        var path = MakeCatmod("spacey-mod", Path.Combine(_dir, "spacey mod.catmod"));
+        var index = RepoIndexBuilder.Build(
+            new List<string> { path }, "https://example.github.io/repo/", "2026-07-25T00:00:00Z");
+
+        Assert.Equal("https://example.github.io/repo/spacey%20mod.catmod", index.Mods[0].DownloadUrl);
+        Assert.True(Uri.TryCreate(index.Mods[0].DownloadUrl, UriKind.Absolute, out var uri));
+        Assert.Equal("/repo/spacey%20mod.catmod", uri!.AbsolutePath);
+    }
+
     [Fact]
     public void RejectsInvalidPackage()
     {
@@ -66,5 +109,8 @@ public class RepoIndexBuilderTests : IDisposable
         var ex = Assert.Throws<InvalidOperationException>(
             () => RepoIndexBuilder.Build(new List<string> { bad }, "https://x.example", "2026-07-25T00:00:00Z"));
         Assert.Contains("bad.catmod", ex.Message);
+        // The structured error list must survive the rethrow for debugging, not just its flattened text.
+        var inner = Assert.IsType<CatmodFormatException>(ex.InnerException);
+        Assert.NotEmpty(inner.Errors);
     }
 }

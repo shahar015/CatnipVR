@@ -148,3 +148,54 @@ Unity version (checked in Phase 0).
 - **P4 — Web app:** MBF-style patch + install experience replacing dev scripts.
 - **P5 — Polish / community release:** only if the user opts to ship publicly
   (adds distribution, support, and maintenance considerations).
+
+## Carried-forward constraints (from the Core packaging slice)
+
+The first implementation slice (`Catnip.Core` + `catnip-repo`, plan
+`2026-07-25-catnip-core-packaging.md`) surfaced decisions that bind later plans.
+Recorded here because they outlive that plan's working notes.
+
+**Binding on the deploy/agent task:**
+
+- Do NOT extract a `.catmod` with a naive extract-all loop. Extract only the five
+  known entry names, by name, to fixed destinations. `CatmodPackage` now enforces
+  an entry allowlist at validation time, so a hostile name cannot reach the
+  device — but the extractor must not reintroduce the hole.
+
+**Binding on the converter plan:**
+
+- Decide `Pack` byte-reproducibility *before* any CI publishes packages.
+  `CreateEntryFromFile` stamps source mtimes into the zip, so today every rebuild
+  of an unchanged module yields a different `sha256` and churns the repo index.
+- A sidecar validator is still owed: `SidecarComponent.Id` uniqueness,
+  `SidecarComponentRef.ComponentId` resolvability, and detection of a `value` key
+  that is *absent* rather than explicitly null (`NullValueHandling.Include`
+  governs nulls, not missing members). The shape-only model cannot catch these,
+  and a converter emitting duplicate or dangling ids misresolves silently at
+  runtime.
+- `SidecarFieldKind` is a closed wire format: `StringEnumConverter` throws on an
+  unrecognized name. Members may be appended, never reordered or renamed, and
+  `Null` must stay first. `sidecar.json`'s `schemaVersion` is the escape hatch and
+  is enforced on read.
+
+**Binding on the installer plan:**
+
+- `index.json` publishes `hasCover` as a boolean but no way to *fetch* the cover,
+  because this slice publishes no extracted assets. Add a URL or an extraction
+  endpoint when the installer needs thumbnails.
+- The index's JSON wire names are pinned by golden-file tests in
+  `Catnip.Core.Tests`. A rename breaks every installer in the field and produces
+  no compile error in this repo — change them only with a coordinated
+  `schemaVersion` bump.
+
+**Engineering notes:**
+
+- First follow-up task: extract the CLI body into
+  `RepoToolRunner.Run(RepoToolArgs, TextWriter, TextWriter) : int` in Core.
+  `Program.cs` has six catch clauses with zero automated coverage; arg parsing is
+  already in Core and well tested.
+- If CI is added it must be Windows-hosted, or the three `WindowsOnlyFact` tests
+  silently report Skipped and the pack-cleanup coverage evaporates.
+- Restoring a file from a backup restores its old mtime, so MSBuild may skip the
+  rebuild and run tests against a stale assembly. Any revert-and-verify check must
+  touch the file or build `--no-incremental`.

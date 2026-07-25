@@ -371,7 +371,11 @@ git commit -m "feat: add manifest validation rules"
 
 **Interfaces:**
 - Consumes: `CatnipJson` (Task 1).
-- Produces: `SidecarManifest { SchemaVersion:int, Components:List<SidecarComponent> }`; `SidecarComponent { GameObjectPath:string, TypeName:string, Fields:List<SidecarField> }`; `SidecarField { Name:string, Kind:SidecarFieldKind, Value:JToken }`; `enum SidecarFieldKind { Null, Boolean, Number, String, Enum, AssetRef, ObjectPath, ComponentRef, Array }`. The converter (later plan) writes this; the bridge (later plan) replays it. This task defines shape + JSON round-trip only — no behavior.
+- Produces: `SidecarManifest { SchemaVersion:int, Components:List<SidecarComponent> }`; `SidecarComponent { Id:string, GameObjectPath:string, TypeName:string, Enabled:bool (default true), Fields:List<SidecarField> }`; `SidecarField { Name:string, Kind:SidecarFieldKind, ElementKind:SidecarFieldKind? (array element encoding; omitted otherwise), Value:JToken }`; `SidecarComponentRef { ComponentId:string }` (canonical payload for a `ComponentRef` field's `Value`, written via `JObject.FromObject` and read via `ToObject<SidecarComponentRef>()`); `enum SidecarFieldKind { Null, Boolean, Number, String, Enum, AssetRef, ObjectPath, ComponentRef, Array, Object }`. The converter (later plan) writes this; the bridge (later plan) replays it. This task defines shape + JSON round-trip only — no behavior.
+
+  **Wire-format rules (binding on later plans):** `SidecarFieldKind` is serialized by an enum-level `StringEnumConverter`, which *throws* on an unrecognized name — so members may only be appended, never reordered or renamed, and `Null` must stay first (a default-initialized `Kind` means "no value"). `SidecarField.Value` pins `NullValueHandling.Include` so a `Null`-kind field loads as a `JTokenType.Null` token rather than a CLR null. `SidecarComponent.Id` is the addressing key — `GameObjectPath` alone is not unique (N same-type components per GameObject; sibling GameObjects may share a name).
+
+  **Known gap, deliberately out of scope here:** `Id` uniqueness and `ComponentId` resolvability are unenforced. A converter emitting duplicate or dangling ids serializes cleanly and misresolves at runtime. Likewise, a hand-written document that *omits* the `value` key (rather than writing explicit `null`) still loads as a CLR null — `Include` governs nulls, not missing members. Both belong to a future sidecar-validator task, not to this shape-only model.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -834,7 +838,7 @@ git commit -m "feat: add catmod package pack/read/validate"
 - Produces:
   - `RepoIndex { SchemaVersion:int, GeneratedAtUtc:string, Mods:List<RepoIndexEntry> }` (JSON: `schemaVersion`, `generatedAtUtc`, `mods`).
   - `RepoIndexEntry { Id, Name, Version, Author, ModuleType, GameVersions:List<string>, ManualUrl, DownloadUrl, Sha256:string, FileSizeBytes:long }` (camelCase JSON like all models).
-  - `RepoIndexBuilder.Build(IReadOnlyList<string> catmodFilePaths, string baseUrl, string generatedAtUtcIso) : RepoIndex` — throws `InvalidOperationException` naming the offending file on an invalid package or duplicate mod id; entries sorted by id; `DownloadUrl = baseUrl (trailing slash trimmed) + "/" + fileName`.
+  - `RepoIndexBuilder.Build(IReadOnlyList<string> catmodFilePaths, string baseUrl, string generatedAtUtcIso) : RepoIndex` — throws `InvalidOperationException` naming the offending file on an invalid package or duplicate mod id; entries sorted by id; `DownloadUrl = baseUrl (trailing slash trimmed) + "/" + Uri.EscapeDataString(fileName)` — the file-name segment is percent-encoded (unchanged for plain `<id>.catmod` names, which contain nothing escapable). `Build` also rejects two packages whose file names collide case-insensitively, since those would produce one URL for two mods and fail sha256 on a user's headset.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1051,11 +1055,11 @@ public class RepoToolArgsTests
     }
 
     [Theory]
-    [InlineData(new string[0])]
-    [InlineData(new[] { "--mods", "dir" })]
-    [InlineData(new[] { "--mods", "dir", "--base-url", "https://x.example" })]
-    [InlineData(new[] { "--mods", "dir", "--base-url", "https://x.example", "--out" })]
-    [InlineData(new[] { "--unknown", "x", "--mods", "d", "--base-url", "u", "--out", "o" })]
+    [InlineData((object)new string[0])]
+    [InlineData((object)new[] { "--mods", "dir" })]
+    [InlineData((object)new[] { "--mods", "dir", "--base-url", "https://x.example" })]
+    [InlineData((object)new[] { "--mods", "dir", "--base-url", "https://x.example", "--out" })]
+    [InlineData((object)new[] { "--unknown", "x", "--mods", "d", "--base-url", "u", "--out", "o" })]
     public void ReportsErrorForBadArguments(string[] argv)
     {
         Assert.NotNull(RepoToolArgs.Parse(argv).Error);
@@ -1174,7 +1178,10 @@ New-Item -ItemType Directory -Force "$tmp/mods" | Out-Null
 dotnet run --project src/Catnip.RepoTool -- --mods "$tmp/mods" --base-url https://x.example --out "$tmp/index.json"
 # Expected: exit code 1, "error: no .catmod files in ..."
 dotnet run --project src/Catnip.RepoTool -- --oops
-# Expected: exit code 1, "error: unknown argument: --oops" followed by the usage line
+# Expected: exit code 1, "error: missing value for --oops" followed by the usage line.
+# (Not "unknown argument" — the `i + 1 >= args.Length` check runs before the switch,
+#  so a lone trailing token never reaches the default arm. Use `--oops x` to see
+#  "error: unknown argument: --oops".)
 Remove-Item -Recurse -Force $tmp
 ```
 

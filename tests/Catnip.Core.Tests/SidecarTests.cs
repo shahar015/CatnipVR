@@ -55,4 +55,70 @@ public class SidecarTests
         var json = CatnipJson.Serialize(f);
         Assert.Contains("\"assetRef\"", json);
     }
+
+    [Fact]
+    public void NullKindFieldRoundTripsAsNullTokenNotClrNull()
+    {
+        var sidecar = new SidecarManifest
+        {
+            Components = new List<SidecarComponent>
+            {
+                new SidecarComponent
+                {
+                    GameObjectPath = "ModuleRoot",
+                    TypeName = "ExampleMod.ExampleModule, ExampleMod",
+                    Fields = new List<SidecarField>
+                    {
+                        new SidecarField { Name = "nothing", Kind = SidecarFieldKind.Null, Value = JValue.CreateNull() },
+                    },
+                },
+            },
+        };
+
+        var json = CatnipJson.Serialize(sidecar);
+
+        // The null value must survive serialization despite CatnipJson's global
+        // NullValueHandling.Ignore, otherwise the property vanishes from the document.
+        Assert.Contains("\"value\": null", json);
+
+        var back = CatnipJson.Deserialize<SidecarManifest>(json);
+        var f = Assert.Single(Assert.Single(back.Components).Fields);
+
+        Assert.Equal(SidecarFieldKind.Null, f.Kind);
+        Assert.NotNull(f.Value);
+        Assert.Equal(JTokenType.Null, f.Value!.Type);
+    }
+
+    [Fact]
+    public void ArrayKindRoundTripsElementValues()
+    {
+        var sidecar = new SidecarManifest
+        {
+            Components = new List<SidecarComponent>
+            {
+                new SidecarComponent
+                {
+                    GameObjectPath = "ModuleRoot",
+                    TypeName = "ExampleMod.ExampleModule, ExampleMod",
+                    Fields = new List<SidecarField>
+                    {
+                        new SidecarField { Name = "codes", Kind = SidecarFieldKind.Array, Value = new JArray(1, 2, 3) },
+                    },
+                },
+            },
+        };
+
+        var back = CatnipJson.Deserialize<SidecarManifest>(CatnipJson.Serialize(sidecar));
+        var f = Assert.Single(Assert.Single(back.Components).Fields);
+
+        Assert.Equal(SidecarFieldKind.Array, f.Kind);
+        var arr = Assert.IsType<JArray>(f.Value);
+        Assert.Equal(new[] { 1, 2, 3 }, arr.Select(t => t.Value<int>()));
+    }
+
+    [Fact]
+    public void SchemaVersionDefaultsToOne()
+    {
+        Assert.Equal(1, new SidecarManifest().SchemaVersion);
+    }
 }

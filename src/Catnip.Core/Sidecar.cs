@@ -21,7 +21,7 @@ namespace Catnip.Core
     {
         [JsonProperty("name")] public string Name { get; set; }
         [JsonProperty("kind")] public SidecarFieldKind Kind { get; set; }
-        [JsonProperty("value")] public JToken Value { get; set; }
+        [JsonProperty("value", NullValueHandling = NullValueHandling.Include)] public JToken Value { get; set; }
     }
 
     public sealed class SidecarComponent

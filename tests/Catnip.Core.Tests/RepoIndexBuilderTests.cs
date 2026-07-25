@@ -15,13 +15,17 @@ public class RepoIndexBuilderTests : IDisposable
     {
         var src = Path.Combine(_dir, "src-" + id);
         Directory.CreateDirectory(src);
+        // Every field gets a value distinct from every other field's, and tied to the mod id, so a
+        // transposition in the manifest-to-entry copy (Name = Author, or entry[0] taking entry[1]'s
+        // value) fails an assertion instead of shipping green.
         var manifest = new CatmodManifest
         {
             Id = id,
-            Name = "Module " + id,
-            Version = "1.0.0",
-            Author = "someone",
-            GameVersions = new List<string> { "1.9.24" },
+            Name = "Name of " + id,
+            Version = "1.2.3",
+            Author = "Author of " + id,
+            GameVersions = new List<string> { "1.9.24", "1.9.25" },
+            ManualUrl = "https://manual.example/" + id,
         };
         File.WriteAllText(Path.Combine(src, "manifest.json"), CatnipJson.Serialize(manifest));
         File.WriteAllText(Path.Combine(src, "sidecar.json"), CatnipJson.Serialize(new SidecarManifest()));
@@ -35,7 +39,9 @@ public class RepoIndexBuilderTests : IDisposable
     [Fact]
     public void BuildsSortedIndexWithDownloadUrls()
     {
-        var paths = new List<string> { MakeCatmod("zulu-mod"), MakeCatmod("alpha-mod") };
+        var zulu = MakeCatmod("zulu-mod");
+        var alpha = MakeCatmod("alpha-mod");
+        var paths = new List<string> { zulu, alpha };
         var index = RepoIndexBuilder.Build(paths, "https://example.github.io/repo/", "2026-07-25T00:00:00Z");
 
         Assert.Equal(1, index.SchemaVersion);
@@ -47,6 +53,52 @@ public class RepoIndexBuilderTests : IDisposable
         Assert.Matches("^[0-9a-f]{64}$", index.Mods[0].Sha256);
         Assert.True(index.Mods[0].FileSizeBytes > 0);
         Assert.Equal("regular", index.Mods[0].ModuleType);
+
+        // All ten mapped fields, since Build is almost entirely field copying: an unasserted
+        // field is a transposition that ships green.
+        var entry = index.Mods[0];
+        Assert.Equal("Name of alpha-mod", entry.Name);
+        Assert.Equal("1.2.3", entry.Version);
+        Assert.Equal("Author of alpha-mod", entry.Author);
+        Assert.Equal(new[] { "1.9.24", "1.9.25" }, entry.GameVersions);
+        Assert.Equal("https://manual.example/alpha-mod", entry.ManualUrl);
+        Assert.Equal(new FileInfo(alpha).Length, entry.FileSizeBytes);
+
+        // Per-mod values must not bleed across entries.
+        Assert.Equal("Name of zulu-mod", index.Mods[1].Name);
+        Assert.Equal("Author of zulu-mod", index.Mods[1].Author);
+        Assert.Equal("https://example.github.io/repo/zulu-mod.catmod", index.Mods[1].DownloadUrl);
+        Assert.Equal(new FileInfo(zulu).Length, index.Mods[1].FileSizeBytes);
+        Assert.NotEqual(entry.Sha256, index.Mods[1].Sha256);
+    }
+
+    [Fact]
+    public void RejectsNullArguments()
+    {
+        var path = MakeCatmod("alpha-mod");
+        var paths = new List<string> { path };
+
+        var byPaths = Assert.Throws<ArgumentNullException>(
+            () => RepoIndexBuilder.Build(null!, "https://x.example", "2026-07-25T00:00:00Z"));
+        Assert.Equal("catmodFilePaths", byPaths.ParamName);
+
+        var byBase = Assert.Throws<ArgumentNullException>(
+            () => RepoIndexBuilder.Build(paths, null!, "2026-07-25T00:00:00Z"));
+        Assert.Equal("baseUrl", byBase.ParamName);
+    }
+
+    /// <summary>A blank base yields root-relative download URLs, which the browser installer resolves against the wrong origin.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("/")]
+    [InlineData("///")]
+    public void RejectsBlankBaseUrl(string baseUrl)
+    {
+        var paths = new List<string> { MakeCatmod("alpha-mod") };
+        var ex = Assert.Throws<ArgumentException>(
+            () => RepoIndexBuilder.Build(paths, baseUrl, "2026-07-25T00:00:00Z"));
+        Assert.Equal("baseUrl", ex.ParamName);
     }
 
     [Fact]

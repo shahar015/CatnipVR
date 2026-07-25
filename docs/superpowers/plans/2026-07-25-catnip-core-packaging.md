@@ -838,7 +838,7 @@ git commit -m "feat: add catmod package pack/read/validate"
 - Produces:
   - `RepoIndex { SchemaVersion:int, GeneratedAtUtc:string, Mods:List<RepoIndexEntry> }` (JSON: `schemaVersion`, `generatedAtUtc`, `mods`).
   - `RepoIndexEntry { Id, Name, Version, Author, ModuleType, GameVersions:List<string>, ManualUrl, DownloadUrl, Sha256:string, FileSizeBytes:long }` (camelCase JSON like all models).
-  - `RepoIndexBuilder.Build(IReadOnlyList<string> catmodFilePaths, string baseUrl, string generatedAtUtcIso) : RepoIndex` — throws `InvalidOperationException` naming the offending file on an invalid package or duplicate mod id; entries sorted by id; `DownloadUrl = baseUrl (trailing slash trimmed) + "/" + fileName`.
+  - `RepoIndexBuilder.Build(IReadOnlyList<string> catmodFilePaths, string baseUrl, string generatedAtUtcIso) : RepoIndex` — throws `InvalidOperationException` naming the offending file on an invalid package or duplicate mod id; entries sorted by id; `DownloadUrl = baseUrl (trailing slash trimmed) + "/" + Uri.EscapeDataString(fileName)` — the file-name segment is percent-encoded (unchanged for plain `<id>.catmod` names, which contain nothing escapable). `Build` also rejects two packages whose file names collide case-insensitively, since those would produce one URL for two mods and fail sha256 on a user's headset.
 
 - [ ] **Step 1: Write the failing test**
 

@@ -31,7 +31,16 @@ namespace Catnip.Core
     {
         public static RepoIndex Build(IReadOnlyList<string> catmodFilePaths, string baseUrl, string generatedAtUtcIso)
         {
+            if (catmodFilePaths == null) throw new ArgumentNullException("catmodFilePaths");
+            if (baseUrl == null) throw new ArgumentNullException("baseUrl");
+
             var trimmedBase = baseUrl.TrimEnd('/');
+            // A blank base ("", "   ", "/") would silently produce root-relative download URLs
+            // like "/alpha-mod.catmod". The browser installer resolves those against whatever
+            // origin it happens to be served from, so a published index would appear well-formed
+            // and fetch the wrong host -- worth rejecting at the point the mistake is made.
+            if (trimmedBase.Trim().Length == 0)
+                throw new ArgumentException("baseUrl must be a non-empty base URL", "baseUrl");
             var entries = new List<RepoIndexEntry>();
             var seenIds = new HashSet<string>();
             // File names, not just ids: downloadUrl is built from the file's base name, so two

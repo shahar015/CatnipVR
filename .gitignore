@@ -80,6 +80,11 @@ StyleCopReport.xml
 *_h.h
 *.ilk
 *.meta
+# Unity .meta sidecars carry asset GUIDs and MUST be tracked -- ignoring them
+# silently breaks asset references. Re-include them under Unity asset roots;
+# the blanket *.meta above still covers VS-generated .meta files.
+!**/Assets/**/*.meta
+!**/Packages/**/*.meta
 *.obj
 *.iobj
 *.pch
@@ -206,6 +211,14 @@ PublishScripts/
 **/[Pp]ackages/*
 # except build/, which is used as an MSBuild target.
 !**/[Pp]ackages/build/
+# Unity embedded packages live in a "Packages/" root inside the Unity project.
+# The rule above excludes its subdirectories, and git cannot re-include a file
+# whose parent directory is excluded -- so the *.meta negation near the top of
+# this file would be dead here without re-including the directory level first.
+# Anchored to src/ so it cannot collide with a NuGet restore folder at the repo
+# root: casing cannot be used to tell the two apart, because core.ignorecase is
+# true on Windows and makes gitignore matching case-insensitive.
+!src/**/Packages/*/
 # Uncomment if necessary however generally it will be regenerated when needed
 #!**/[Pp]ackages/repositories.config
 # NuGet v3's project.json files produces more ignorable files

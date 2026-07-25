@@ -21,6 +21,13 @@ public class ManifestValidatorTests
         Assert.Empty(ManifestValidator.Validate(Valid()));
     }
 
+    [Fact]
+    public void RejectsNullManifest()
+    {
+        var errors = ManifestValidator.Validate(null);
+        Assert.Equal("manifest: missing or unparseable", Assert.Single(errors));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -32,7 +39,7 @@ public class ManifestValidatorTests
     {
         var m = Valid();
         m.Id = id;
-        Assert.Contains(ManifestValidator.Validate(m), e => e.Contains("id"));
+        Assert.Contains(ManifestValidator.Validate(m), e => e.StartsWith("id:"));
     }
 
     [Theory]
@@ -44,7 +51,15 @@ public class ManifestValidatorTests
     {
         var m = Valid();
         m.Version = version;
-        Assert.Contains(ManifestValidator.Validate(m), e => e.Contains("version"));
+        Assert.Contains(ManifestValidator.Validate(m), e => e.StartsWith("version:"));
+    }
+
+    [Fact]
+    public void RejectsBlankAuthor()
+    {
+        var m = Valid();
+        m.Author = " ";
+        Assert.Contains(ManifestValidator.Validate(m), e => e.StartsWith("author:"));
     }
 
     [Fact]
@@ -52,7 +67,7 @@ public class ManifestValidatorTests
     {
         var m = Valid();
         m.ModuleType = "needy";
-        Assert.Contains(ManifestValidator.Validate(m), e => e.Contains("moduleType"));
+        Assert.Contains(ManifestValidator.Validate(m), e => e.StartsWith("moduleType:"));
     }
 
     [Fact]
@@ -60,7 +75,15 @@ public class ManifestValidatorTests
     {
         var m = Valid();
         m.GameVersions = new List<string>();
-        Assert.Contains(ManifestValidator.Validate(m), e => e.Contains("gameVersions"));
+        Assert.Contains(ManifestValidator.Validate(m), e => e.StartsWith("gameVersions:"));
+    }
+
+    [Fact]
+    public void RejectsBlankGameVersionEntry()
+    {
+        var m = Valid();
+        m.GameVersions = new List<string> { "1.9.24", " " };
+        Assert.Contains(ManifestValidator.Validate(m), e => e == "gameVersions: entries must be non-empty");
     }
 
     [Fact]
@@ -68,7 +91,7 @@ public class ManifestValidatorTests
     {
         var m = Valid();
         m.ManualUrl = "ftp://example.com/manual";
-        Assert.Contains(ManifestValidator.Validate(m), e => e.Contains("manualUrl"));
+        Assert.Contains(ManifestValidator.Validate(m), e => e.StartsWith("manualUrl:"));
     }
 
     [Fact]
@@ -76,7 +99,17 @@ public class ManifestValidatorTests
     {
         var m = Valid();
         m.Dependencies = new List<string> { "Bad Dep!" };
-        Assert.Contains(ManifestValidator.Validate(m), e => e.Contains("dependencies"));
+        Assert.Contains(ManifestValidator.Validate(m), e => e.StartsWith("dependencies:"));
+    }
+
+    [Fact]
+    public void ReportsNullDependencyDistinctlyFromEmptyString()
+    {
+        var m = Valid();
+        m.Dependencies = new List<string> { null!, "" };
+        var errors = ManifestValidator.Validate(m);
+        Assert.Contains(errors, e => e == "dependencies: entry must not be null");
+        Assert.Contains(errors, e => e == "dependencies: \"\" is not a valid mod id");
     }
 
     [Fact]
@@ -86,7 +119,7 @@ public class ManifestValidatorTests
         m.Name = " ";
         m.SchemaVersion = 2;
         var errors = ManifestValidator.Validate(m);
-        Assert.Contains(errors, e => e.Contains("name"));
-        Assert.Contains(errors, e => e.Contains("schemaVersion"));
+        Assert.Contains(errors, e => e.StartsWith("name:"));
+        Assert.Contains(errors, e => e.StartsWith("schemaVersion:"));
     }
 }

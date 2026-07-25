@@ -21,7 +21,7 @@ namespace Catnip.Core
             if (manifest.SchemaVersion != 1)
                 errors.Add("schemaVersion: must be 1");
             if (manifest.Id == null || !IdRegex.IsMatch(manifest.Id))
-                errors.Add("id: must match ^[a-z0-9][a-z0-9-]{1,63}$");
+                errors.Add("id: must be 2-64 characters using lowercase letters, digits and dashes, and start with a letter or digit");
             if (string.IsNullOrWhiteSpace(manifest.Name))
                 errors.Add("name: must be non-empty");
             if (manifest.Version == null || !VersionRegex.IsMatch(manifest.Version))
@@ -49,8 +49,12 @@ namespace Catnip.Core
             if (manifest.Dependencies != null)
             {
                 foreach (var dep in manifest.Dependencies)
-                    if (dep == null || !IdRegex.IsMatch(dep))
+                {
+                    if (dep == null)
+                        errors.Add("dependencies: entry must not be null");
+                    else if (!IdRegex.IsMatch(dep))
                         errors.Add("dependencies: \"" + dep + "\" is not a valid mod id");
+                }
             }
             return errors;
         }

@@ -495,3 +495,8 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# catnip: local session scratch and downloaded tooling
+.claude/
+.superpowers/
+tools/

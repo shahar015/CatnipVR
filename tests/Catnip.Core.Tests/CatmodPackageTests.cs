@@ -322,6 +322,41 @@ public class CatmodPackageTests : IDisposable
         Assert.Contains(CatmodPackage.Validate(path), e => e.StartsWith("sidecar.json: unparseable"));
     }
 
+    // ---- The sidecar's internal consistency is enforced through the package, not just standalone ----
+    //
+    // SidecarValidator has its own unit tests; these prove it is actually WIRED into pack (so a
+    // converter cannot emit a broken .catmod) and read (so a broken one cannot install). A dangling
+    // ComponentRef or duplicate id would otherwise only fail inside the bridge on the headset.
+
+    private const string DanglingRefSidecar =
+        "{\"components\":[{\"id\":\"c-1\",\"typeName\":\"T\",\"gameObjectPath\":\"Root\",\"fields\":"
+        + "[{\"name\":\"ref\",\"kind\":\"componentRef\",\"value\":{\"componentId\":\"c-missing\"}}]}]}";
+
+    private const string DuplicateIdSidecar =
+        "{\"components\":[{\"id\":\"c-1\",\"typeName\":\"T\",\"gameObjectPath\":\"Root\"},"
+        + "{\"id\":\"c-1\",\"typeName\":\"T\",\"gameObjectPath\":\"Root\"}]}";
+
+    [Fact]
+    public void PackRejectsSidecarWithDanglingComponentRef()
+    {
+        var src = MakeSourceDir();
+        File.WriteAllText(Path.Combine(src, CatmodPackage.EntrySidecar), DanglingRefSidecar);
+        var outPath = Path.Combine(_dir, "dangling.catmod");
+
+        var ex = Assert.Throws<CatmodFormatException>(() => CatmodPackage.Pack(src, outPath));
+        Assert.Contains(ex.Errors, e => e.Contains("unknown component id") && e.Contains("c-missing"));
+        Assert.False(File.Exists(outPath));
+    }
+
+    [Fact]
+    public void ReadRejectsSidecarWithDuplicateComponentIds()
+    {
+        var path = BuildZip("dupids.catmod", CatnipJson.Serialize(ValidManifest()), DuplicateIdSidecar);
+
+        Assert.Contains(CatmodPackage.Validate(path), e => e.Contains("duplicate component id"));
+        Assert.Throws<CatmodFormatException>(() => CatmodPackage.Read(path));
+    }
+
     // ---- Pack rejects null arguments as the documented failure type ----
 
     /// <summary>

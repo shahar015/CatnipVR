@@ -111,6 +111,7 @@ namespace Catnip.Core
                 {
                     var sidecar = CatnipJson.Deserialize<SidecarManifest>(File.ReadAllText(sidecarPath));
                     if (sidecar == null) errors.Add("sidecar.json: empty");
+                    else errors.AddRange(SidecarValidator.Validate(sidecar));
                 }
                 catch (Exception ex)
                 {
@@ -294,6 +295,8 @@ namespace Catnip.Core
                         sidecar = ReadSidecar(zip, errors);
                         if (manifest != null)
                             errors.AddRange(ManifestValidator.Validate(manifest));
+                        if (sidecar != null)
+                            errors.AddRange(SidecarValidator.Validate(sidecar));
                         if (errors.Count > 0)
                             return null;
 

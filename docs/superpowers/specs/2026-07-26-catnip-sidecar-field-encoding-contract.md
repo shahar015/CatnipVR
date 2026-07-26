@@ -70,9 +70,14 @@ it.
 **Enum encoding — OPEN, decide before the converter.** By member *name* is robust to enum
 reordering and readable, but fails if the module's enum is renamed between the recorded
 build and the running DLL, and needs a name→value parse. By *integer* matches what Unity
-stores and is rename-proof but reorder-fragile and opaque. Recommendation to revisit:
-**name**, because the module DLL is rebuilt from the same source the sidecar was generated
-from, so names are stable within a `.catmod`, and a golden test should then pin it.
+stores and is rename-proof but reorder-fragile and opaque. **A pure member-name encoding is
+not merely a preference but is *insufficient*: a `[Flags]` enum can hold a composite value
+(e.g. `3 = A|B`) that has no single member name, which Unity stores as a plain int.** So the
+usable options narrow to: (a) always integer; or (b) a string that is a member name when one
+exists and a decimal number otherwise (like `Enum.ToString()`), decoded with `Enum.Parse`.
+Because the module DLL is rebuilt from the same source the sidecar was generated from, names
+are stable within a `.catmod`, so (b) keeps readability without losing flags — recommend (b),
+and once chosen a golden test must pin it (and cover a flags value with no name).
 
 **Number precision — OPEN.** A single `Number` kind spans int/long/float/double. JSON
 round-trips doubles exactly but the *decode* must coerce to the field's declared type;

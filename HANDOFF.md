@@ -18,6 +18,38 @@ and what to do next*.
 
 ---
 
+## Resuming on another machine
+
+```bash
+git clone https://github.com/shahar015/CatnipVR.git catnip   # or: git fetch
+cd catnip
+git checkout dev && git pull
+bash devtools/bootstrap.sh      # re-fetches everything git-ignored, then builds the dev tools
+```
+
+Then read this file's **"Pending experiment"** section — that is the next action.
+
+`bootstrap.sh` is re-runnable and restores `tools/` (LemonLoader installer + `melon_data.zip`,
+the arm64 `libunity.so`) and `external/ktanemodkit`. It prints what it cannot restore:
+
+- **`backups/clean-apk-<date>/base.apk`** — the known-clean Meta-store baseline (~150 MB).
+  Deliberately not in git (copyrighted game code). **Copy it across manually.** Otherwise
+  re-obtaining it means reinstalling KTaNE from the Meta store and re-pulling, because the
+  headset currently has a *patched* build installed. Verify any copy is clean:
+  `lib/arm64-v8a` must not contain `libfrda.so`/`libscript.so`.
+- **Unity 2022.3.62f3 + Android Build Support** — converter track only, interactive install.
+- **.NET 8 SDK** and **platform-tools (`adb`)** if absent.
+
+**Good news: the pending experiment needs no PC to run.** The patched APK is already installed
+on the headset, and MelonLoader writes `Latest.log` to
+`/sdcard/MelonLoader/<pkg>/MelonLoader/`, which persists. Wake the controllers, wear the
+headset, launch the game — then from any machine:
+`adb -s <serial> shell cat /sdcard/MelonLoader/<pkg>/MelonLoader/Latest.log`
+and check whether `Loading Il2CppAssemblyGenerator...` appears.
+
+Authored tooling lives in **`devtools/`** (tracked); see `devtools/README.md`. It is *not* in
+`tools/`, which is git-ignored — that is exactly how last session's patch invocation got lost.
+
 ## The goal
 
 Run existing community KTaNE modules on Meta Quest. Community modules are PC C# +

@@ -1,0 +1,4 @@
+# core.autocrlf=true on the dev machines, which would check shell scripts out with CRLF.
+# Git Bash then fails them with "\r: command not found", so pin LF for anything executed
+# by a shell. devtools/bootstrap.sh is the fresh-machine entry point -- it must survive.
+*.sh text eol=lf

@@ -500,6 +500,11 @@ $RECYCLE.BIN/
 .claude/
 .superpowers/
 tools/
+# devtools/ IS tracked (authored source -- see devtools/README.md), but its local
+# working dirs hold extracted third-party binaries and must never be committed.
+devtools/*/in/
+devtools/*/allnet8/
+devtools/*/out/
 # Third-party reference checkouts (ktanemodkit, sample module repos, KMFramework).
 # Cloned for reading/building against; never committed here -- they have their own repos
 # and licenses. Everything under external/ is ignored, .meta files included.

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>patchdriver</AssemblyName>
+    <RootNamespace>PatchDriver</RootNamespace>
+    <!-- The installer ships as a self-contained MAUI publish; we resolve its
+         assemblies at runtime from that directory instead of copying them.
+         tools/ is git-ignored: run devtools/bootstrap.sh to populate it. -->
+    <LemonDir>$(MSBuildThisFileDirectory)..\..\tools\lemoninstaller\</LemonDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="MelonLoader.Installer.Core">
+      <HintPath>$(LemonDir)MelonLoader.Installer.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="AssetRipper.Primitives">
+      <HintPath>$(LemonDir)AssetRipper.Primitives.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

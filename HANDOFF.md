@@ -17,12 +17,18 @@ scope note at the end.
 
 ## What is built and merged
 
-`Catnip.Core` (netstandard2.0) + `catnip-repo` (net8.0 CLI). 112 tests, clean build.
+`Catnip.Core` (netstandard2.0) + `catnip-repo` (net8.0 CLI). 139 tests, clean build.
 
 - `.catmod` package format — zip read/write, entry allowlist, bounded reads against
   decompression bombs, single-handle SHA-256 (no TOCTOU between validate and hash)
+- `.catmod` extraction onto a device folder — `CatmodPackage.Extract` writes only the
+  five allowlisted names, by name, from the same archive handle it validated; a tampered
+  package writes nothing at all (the install step, needed by whichever loader wins)
 - Sidecar script-reattachment model — the format that records MonoBehaviours stripped
   from prefabs at build time for replay at runtime
+- `SidecarValidator` — enforces the model's invariants (component ids present + unique,
+  every ComponentRef resolves, array/elementKind rules) at pack and install time, so a
+  broken sidecar fails on the PC rather than inside the bridge on the headset
 - Manifest validation, repo index builder, golden-JSON wire-name tests
 
 This slice is runtime-agnostic: it survives whichever loader we end up using.
@@ -112,6 +118,12 @@ prefab wiring, and registration, the two service stubs could plausibly be patche
 **native** hook, shrinking what needs a managed runtime at all.
 
 ## Concrete next steps
+
+> These are operationalised as a step-by-step checklist in
+> `docs/superpowers/plans/2026-07-26-catnip-clean-build-experiment.md` — start there.
+> It resolves the deadlock question by ruling out the Frida/dobby collision first (step 2
+> below), and specifies obtaining a *clean* store APK rather than the VRP repack that the
+> "restore stock game" note under Device state points at.
 
 1. Restart the patched game, then capture native backtraces of the hung process
    (49 threads) to find the blocking frame. `debuggerd -b <pid>` if permitted, otherwise

@@ -190,7 +190,48 @@ namespace Catnip.Core
             return pkg;
         }
 
-        private static CatmodPackage ReadInternal(string filePath, List<string> errors)
+        /// <summary>
+        /// Validates <paramref name="filePath"/> in full, then explodes its allowlisted entries into
+        /// <paramref name="targetDirectory"/> under their canonical names -- the step that lands a
+        /// mod folder on the headset for the game's own loader to read.
+        /// <para>
+        /// Extraction walks <see cref="AllowedEntries"/> and pulls each by name with
+        /// <c>GetEntry</c>; it never enumerates <c>zip.Entries</c> and never uses an entry's stored
+        /// path as a destination. So no archive-controlled name -- "../../evil.so", a nested
+        /// "a/b.dll", an absolute path -- can steer a write, because the only destinations that
+        /// exist are <c>Path.Combine(targetDirectory, &lt;one of five constants&gt;)</c>. Validation
+        /// (which already rejects those names via the allowlist) runs to completion first, so a
+        /// tampered package writes nothing at all rather than depositing its good files and skipping
+        /// the bad one. Throws <see cref="CatmodFormatException"/> if the package is invalid, exactly
+        /// as <see cref="Read"/> does.
+        /// </para>
+        /// <para>
+        /// Not atomic across files: validation-before-write removes the "bad package" partial case,
+        /// but an I/O fault mid-write (disk full, revoked permission) can leave a subset on disk. A
+        /// reinstall re-extracts over it (see the overwrite behaviour), so the caller's recovery is
+        /// to retry rather than to trust a half-populated folder.
+        /// </para>
+        /// </summary>
+        public static CatmodPackage Extract(string filePath, string targetDirectory)
+        {
+            var errors = new List<string>();
+            // Guarded up front, mirroring Pack: a null destination is the caller's bug, surfaced as
+            // the documented failure type rather than a raw throw from Path.Combine deep inside.
+            if (targetDirectory == null)
+            {
+                errors.Add("targetDirectory: must not be null");
+                throw new CatmodFormatException(errors);
+            }
+
+            var pkg = ReadInternal(filePath, errors, targetDirectory);
+            if (pkg == null && errors.Count == 0)
+                errors.Add("package could not be extracted (no specific error reported)");
+            if (errors.Count > 0 || pkg == null)
+                throw new CatmodFormatException(errors);
+            return pkg;
+        }
+
+        private static CatmodPackage ReadInternal(string filePath, List<string> errors, string extractTo = null)
         {
             if (!File.Exists(filePath))
             {
@@ -257,6 +298,13 @@ namespace Catnip.Core
                             return null;
 
                         hasCover = zip.GetEntry(EntryCover) != null;
+
+                        // Extract only once the package is fully valid, and only from this same
+                        // open archive -- the entry set we just validated is the entry set we
+                        // write, with no reopen in between for the file to change underneath us
+                        // (the same single-handle discipline the hash below relies on).
+                        if (extractTo != null && !ExtractEntries(zip, extractTo, errors))
+                            return null;
                     }
 
                     stream.Position = 0;
@@ -287,6 +335,34 @@ namespace Catnip.Core
             {
                 errors.Add("cannot read file: " + ex.Message);
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// Writes each present allowlisted entry to <paramref name="targetDirectory"/> under its own
+        /// name. Iterates the <see cref="AllowedEntries"/> constants (not <c>zip.Entries</c>) so the
+        /// destination is always a fixed, known filename -- see <see cref="Extract"/> for why that
+        /// is the security boundary. Returns false and records a "cannot extract" error on any I/O
+        /// fault, so a filesystem failure surfaces as the documented type rather than escaping.
+        /// </summary>
+        private static bool ExtractEntries(ZipArchive zip, string targetDirectory, List<string> errors)
+        {
+            try
+            {
+                Directory.CreateDirectory(targetDirectory);
+                foreach (var name in AllowedEntries)
+                {
+                    var entry = zip.GetEntry(name);
+                    if (entry == null) continue; // only the optional cover is ever absent here
+                    entry.ExtractToFile(Path.Combine(targetDirectory, name), true);
+                }
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException
+                                       || ex is ArgumentException || ex is NotSupportedException)
+            {
+                errors.Add("cannot extract: " + ex.Message);
+                return false;
             }
         }
 

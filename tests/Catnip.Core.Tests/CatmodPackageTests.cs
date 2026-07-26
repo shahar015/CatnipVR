@@ -556,6 +556,127 @@ public class CatmodPackageTests : IDisposable
         }
     }
 
+    // ---- Extract lays the allowlisted entries onto a device folder, by fixed name ----
+    //
+    // Whichever loader wins (MelonLoader or the Scotland2 fallback), the game reads mod files from
+    // a folder on the headset, so a .catmod must be exploded into that folder. This is the format's
+    // security boundary in action: a .catmod is an internet download, and extraction must place
+    // ONLY the five known names at fixed destinations -- never honour a zip-internal path, never an
+    // extract-all loop.
+
+    [Fact]
+    public void ExtractWritesEveryAllowlistedEntryByCanonicalName()
+    {
+        var outPath = Path.Combine(_dir, "extract-all.catmod");
+        CatmodPackage.Pack(MakeSourceDir(withCover: true), outPath);
+        var target = Path.Combine(_dir, "extracted-" + Guid.NewGuid().ToString("N"));
+
+        var pkg = CatmodPackage.Extract(outPath, target);
+
+        Assert.Equal("example-module", pkg.Manifest.Id);
+        // Exactly the five names on disk, and nothing else.
+        Assert.Equal(
+            new[] { "Module.dll", "cover.png", "manifest.json", "module.bundle", "sidecar.json" }
+                .OrderBy(n => n, StringComparer.Ordinal),
+            Directory.GetFiles(target).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal));
+        // Payload bytes survive the pack -> extract round-trip.
+        Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(Path.Combine(target, "module.bundle")));
+        Assert.Equal(new byte[] { 4, 5 }, File.ReadAllBytes(Path.Combine(target, "Module.dll")));
+    }
+
+    [Fact]
+    public void ExtractCreatesTheTargetDirectoryWhenMissing()
+    {
+        var outPath = Path.Combine(_dir, "extract-mkdir.catmod");
+        CatmodPackage.Pack(MakeSourceDir(), outPath);
+        // The installer names mods/<id>/ before that folder exists; Extract creates the path.
+        var target = Path.Combine(_dir, "does", "not", "exist", "yet");
+        Assert.False(Directory.Exists(target));
+
+        CatmodPackage.Extract(outPath, target);
+
+        Assert.True(File.Exists(Path.Combine(target, "manifest.json")));
+    }
+
+    [Fact]
+    public void ExtractOmitsTheCoverWhenAbsent()
+    {
+        var outPath = Path.Combine(_dir, "extract-nocover.catmod");
+        CatmodPackage.Pack(MakeSourceDir(withCover: false), outPath);
+        var target = Path.Combine(_dir, "extracted-nocover");
+
+        CatmodPackage.Extract(outPath, target);
+
+        Assert.False(File.Exists(Path.Combine(target, "cover.png")));
+        Assert.True(File.Exists(Path.Combine(target, "module.bundle")));
+    }
+
+    /// <summary>Reinstalling a mod re-extracts over the previous copy.</summary>
+    [Fact]
+    public void ExtractOverwritesExistingFilesInTarget()
+    {
+        var outPath = Path.Combine(_dir, "extract-overwrite.catmod");
+        CatmodPackage.Pack(MakeSourceDir(), outPath);
+        var target = Path.Combine(_dir, "extracted-overwrite");
+        Directory.CreateDirectory(target);
+        File.WriteAllBytes(Path.Combine(target, "module.bundle"), new byte[] { 0xFF, 0xFF, 0xFF, 0xFF });
+
+        CatmodPackage.Extract(outPath, target);
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(Path.Combine(target, "module.bundle")));
+    }
+
+    /// <summary>
+    /// The security property: an archive carrying a stowaway is rejected whole, before a single
+    /// byte lands on the device -- not "extract the good files, skip the bad one".
+    /// </summary>
+    [Fact]
+    public void ExtractRefusesAndWritesNothingForAnArchiveWithAStowaway()
+    {
+        var path = BuildZipWithExtraEntries("extract-stowaway.catmod", "libmalice.so", "../evil.so");
+        var target = Path.Combine(_dir, "extracted-stowaway");
+        Directory.CreateDirectory(target);
+
+        Assert.Throws<CatmodFormatException>(() => CatmodPackage.Extract(path, target));
+
+        Assert.Empty(Directory.GetFiles(target));
+    }
+
+    [Fact]
+    public void ExtractRefusesAnInvalidPackage()
+    {
+        var garbage = Path.Combine(_dir, "extract-garbage.catmod");
+        File.WriteAllBytes(garbage, new byte[] { 1, 2, 3 });
+        var target = Path.Combine(_dir, "extracted-garbage");
+
+        Assert.Throws<CatmodFormatException>(() => CatmodPackage.Extract(garbage, target));
+        // A package that never validated leaves no directory behind.
+        Assert.False(Directory.Exists(target));
+    }
+
+    [Fact]
+    public void ExtractRejectsNullTargetDirectory()
+    {
+        var outPath = Path.Combine(_dir, "extract-nulltarget.catmod");
+        CatmodPackage.Pack(MakeSourceDir(), outPath);
+
+        var ex = Assert.Throws<CatmodFormatException>(() => CatmodPackage.Extract(outPath, null!));
+        Assert.Contains(ex.Errors, e => e.Contains("targetDirectory"));
+    }
+
+    /// <summary>A target that is an existing file surfaces as the documented failure type, not a raw throw.</summary>
+    [Fact]
+    public void ExtractFailsCleanlyWhenTargetIsAnExistingFile()
+    {
+        var outPath = Path.Combine(_dir, "extract-targetisfile.catmod");
+        CatmodPackage.Pack(MakeSourceDir(), outPath);
+        var target = Path.Combine(_dir, "iam-a-file");
+        File.WriteAllText(target, "not a directory");
+
+        var ex = Assert.Throws<CatmodFormatException>(() => CatmodPackage.Extract(outPath, target));
+        Assert.Contains(ex.Errors, e => e.Contains("cannot extract"));
+    }
+
     /// <summary>
     /// Rewrites the uncompressed-size field of a named entry's central directory record, which is
     /// what ZipArchiveEntry.Length reports on read. The compressed payload is left untouched, so

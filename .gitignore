@@ -500,3 +500,7 @@ $RECYCLE.BIN/
 .claude/
 .superpowers/
 tools/
+# Third-party reference checkouts (ktanemodkit, sample module repos, KMFramework).
+# Cloned for reading/building against; never committed here -- they have their own repos
+# and licenses. Everything under external/ is ignored, .meta files included.
+external/

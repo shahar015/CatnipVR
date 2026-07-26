@@ -33,6 +33,27 @@ scope note at the end.
 
 This slice is runtime-agnostic: it survives whichever loader we end up using.
 
+## Converter track (started 2026-07-26, parallel to the loader question)
+
+Off-device work on the conversion pipeline, which is mostly loader-invariant. Two design
+docs, both grounded in the actual ModKit source (cloned to `external/ktanemodkit`, the
+maintained Qkrisi fork, git-ignored):
+
+- `docs/superpowers/specs/2026-07-26-catnip-modkit-toolchain-findings.md` — the facts. The
+  headline: the ModKit is Unity **2017.4.22f1** and builds **Standalone-only** bundles; the
+  Quest is 2022.3.62f3/IL2CPP/arm64. Two version gaps to bridge. Also records the game's
+  on-disk mod layout (`mod.bundle` + `modInfo.json`) and how it maps to catnip's names.
+- `docs/superpowers/plans/2026-07-26-catnip-converter-plan.md` — the staged plan. Fork the
+  ModKit's `AssetBundler`, insert a strip+sidecar pre-pass before `BuildAssetBundles`,
+  switch the hardcoded Standalone target to `BuildTarget.Android`, emit a `.catmod` via
+  `Catnip.Core`. Splits the buildable-now half (Android bundle + sidecar) from the
+  loader-dependent `Module.dll` interop recompile (deferred).
+
+**Next converter step is Unity-gated, not headset-gated:** Spike 0 (does a trivial prefab
+build to an Android bundle on 2022.3.62f3 at all) needs Unity installed. Spikes 1-2 also
+need one simple open-source module cloned into `external/`. In-game validation (P2) still
+needs the headset + a working loader.
+
 ## P0 recon results — the important finding
 
 Performed against the installed Quest build (v87 / 1.10.15) on a Quest 3 using Cpp2IL

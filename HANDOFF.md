@@ -1,8 +1,17 @@
 # HANDOFF — catnip
 
-**Last session:** 2026-07-25 → 2026-07-26
-**State:** P0 recon complete (GO). Core packaging slice built and merged. MelonLoader
-boots on the headset but deadlocks before mod loading — that is the open problem.
+**Last session:** 2026-07-25 → 2026-07-26 (evening)
+**State:** P0 recon complete (GO). Core packaging slice built and merged (139 tests green).
+
+**The clean-build experiment is DONE and conclusive: the deadlock is NOT caused by Frida.**
+A clean Meta-store build, patched with LemonLoader 0.6.5.1, hangs at exactly the same place
+as the repack did. The patch pipeline is now reproducible code (`tools/patchdriver/`).
+
+**One experiment is built, installed, and awaiting a launch** (needs controllers awake +
+headset worn): both failing MelonLoader fixes are no-op'd, to test whether they are what
+deadlocks later Harmony patching. See "Pending experiment" below — resume in one command.
+
+Converter track is still Unity-gated; Unity 2022.3.62f3 was being installed.
 
 Read `CLAUDE.md` first for constraints and device gotchas. This file is *what happened
 and what to do next*.
@@ -146,18 +155,17 @@ prefab wiring, and registration, the two service stubs could plausibly be patche
 > below), and specifies obtaining a *clean* store APK rather than the VRP repack that the
 > "restore stock game" note under Device state points at.
 
-1. Restart the patched game, then capture native backtraces of the hung process
-   (49 threads) to find the blocking frame. `debuggerd -b <pid>` if permitted, otherwise
-   thread `stat`/`wchan` via `/proc/<pid>/task/*`. Determine whether it blocks on a lock,
-   a synchronous network call, or the `libfrda` Frida hooks the base APK already injects.
-2. **Do this before the deep debugging — it may answer everything in one step.** The base
-   APK used for all testing so far is a VRP repack containing `libfrda.so` +
-   `libscript.so` (Frida injection). MelonLoader injects its own hooks via dobby. **Two
-   hooking frameworks in one process is a classic deadlock source, and it was never
-   ruled out** — so every result from the patched-build session is confounded by it.
-   The user owns the game legitimately; installing the clean store build and patching
-   *that* is the single cleanest experiment available. If MelonLoader boots on a clean
-   build, the bug is found immediately and the thread-backtrace work is unnecessary.
+0. **START HERE: run the pending no-op experiment.** It is already built and installed; it
+   needs only controllers awake + headset worn. One launch decides whether MelonLoader is
+   salvageable. See "Pending experiment" above.
+1. ~~Remove the Frida confound.~~ **DONE, and it was not the cause** — see the verdict above.
+2. **Native backtraces are now warranted but currently blocked.** `debuggerd -b <pid>` refuses
+   (`root is required`), the Quest is not rooted, and the app is not debuggable so `run-as`
+   fails (`package not debuggable`). Unprivileged `wchan` reads return `0`. **The unlock is
+   cheap: our patch pipeline can set `android:debuggable="true"` in the manifest**, which
+   enables `run-as` and an `lldb-server` attach. Do that before investing in deeper diagnosis
+   — it converts guesswork into an actual blocked frame. (`PatchManifest` already rewrites the
+   manifest, so there is an obvious place to add it.)
 3. If structural → Scotland2 fallback; start by proving a native hook can make
    `GetModSource()` return `Local` and `GetModFolders()` return a real path, then see
    whether the game's own loader picks up a mod folder.
@@ -165,18 +173,204 @@ prefab wiring, and registration, the two service stubs could plausibly be patche
    `Mod.LoadModAssemblies()` cannot work under IL2CPP (AOT, no JIT), so module types
    must be injected and the game's own assembly-load call neutralised.
 
+## Clean-build experiment — COMPLETE, and the verdict is negative
+
+**Question:** does LemonLoader boot past `0 Plugins loaded.` on a clean, legitimately-owned
+build? **Answer: no. It hangs identically.** The Frida/dobby collision hypothesis is dead.
+
+Evidence (2026-07-26 21:52-21:54, clean store build + LemonLoader 0.6.5.1):
+
+- `Loading Il2CppAssemblyGenerator...` — the decisive line — **never printed**. Log stops at
+  `0 Plugins loaded.`, same as the repack session. Confirmed in both logcat and MelonLoader's
+  own `Latest.log`.
+- **Genuinely deadlocked, not slow:** `/proc/<pid>/stat` sampled three times 3s apart was
+  byte-identical (`state=S utime=419 stime=58 threads=50`). 0% CPU.
+- **It was a real cold start:** Unity's `MemoryManager` / `ApplicationInfo` / `Built from`
+  markers are all present, satisfying the force-stop guardrail.
+- Both pre-hang errors reproduce **identically** to the repack session.
+- **Ruled out:** network (WiFi up, `ping 1.1.1.1` fine) and missing generator deps
+  (`Cpp2IL.Core.dll`, `LibCpp2IL.dll`, `Il2CppInterop.*` all extracted locally). So the hang
+  is not a stalled download.
+
+### Root-cause analysis — and one hypothesis to NOT retry
+
+**REFUTED: "strip the `modreq(IsExternalInit)` from `Il2CppInterop.Runtime.dll`."**
+Do not attempt this. It was proposed on the theory that MelonLoader expected a plain setter,
+but a scan of all 67 bundled assemblies shows MelonLoader's own **`Il2Cpp.dll` references
+those setters WITH the modreq** (`set_LogSuccess`, `set_Interfaces`,
+`RuntimeConfiguration::set_UnityVersion`, `set_DetourProvider`). The shipped pairing is
+internally *consistent*; stripping the modifier would break four working references and fix
+nothing. The earlier `HANDOFF` phrasing ("ABI mismatch inside the shipped bundle") is
+misleading in that specific sense.
+
+**Current best hypothesis — a leaked MonoMod lock.** `Il2CppInteropFixes.Install()` reflects
+on `ClassInjector`/`InjectorHelpers` and ILHooks
+`ClassInjector.RegisterTypeInIl2Cpp(Type, RegisterTypeOptions)` — whose body sets those
+init-only properties. MonoMod clones that IL to build the detour and appears to **drop the
+custom modifiers**, so the re-emitted `set_LogSuccess` reference cannot bind:
+
+```
+MissingMethodException: void ...RegisterTypeOptions.set_LogSuccess(bool)
+  at System.RuntimeMethodHandle.GetFunctionPointer()
+  at MonoMod.Core.Platforms.Runtimes.MonoRuntime.Compile(MethodBase)
+  at MonoMod...ManagedDetourState.AddILHook(SingleILHookState, Boolean takeLock)  <-- holds a lock
+  ... at MelonLoader.Fixes.Il2CppInteropFixes.Install()
+```
+
+An exception escaping `AddILHook` without releasing that lock would make the **next** Harmony
+operation (`MelonHarmonyEarlyInit`) block forever — which matches 0% CPU with every thread in
+`S`. Worth noting: the frame is **`MonoRuntime`**, yet MelonLoader logs `Runtime Type: net8`
+and loads `libcoreclr.so`. If MonoMod is misdetecting CoreCLR-on-Android as Mono, that is a
+structural problem and a strong lead in its own right (unverified — needs checking).
+
+### Pending experiment (built, installed, NOT yet run)
+
+Both failing fixes were no-op'd with Mono.Cecil (`tools/interopfix/`, `--noop` mode) and
+baked into a patched APK, which **is installed on the headset now**. Neither fix works today
+(both throw and are caught), so disabling them forfeits nothing that currently functions.
+
+- Patched `MelonLoader/net8/MelonLoader.dll`: 829,952 → 717,824 bytes. The shrink is Cecil
+  dropping the embedded PDB; harmless (costs stack-trace line numbers only).
+- APK: `scratchpad/patchwork2/out/base.apk`, verified to contain the 717,824-byte DLL.
+- **To resume:** wake the controllers, wear the headset, force-stop + launch, and grep for
+  `Loading Il2CppAssemblyGenerator...`.
+  - **prints** → leaked-lock theory confirmed; MelonLoader is viable without forking
+    anything. `ClassInjector` then still needs a real fix before the bridge can inject
+    module types (it is the type-injection API).
+  - **still stops at `0 Plugins loaded.`** → these fixes are not the cause. That is a clean
+    negative, and the Scotland2 pivot becomes evidence-backed rather than a guess.
+
+## How the clean build got here
+
+**The repack is gone; the headset now runs the genuine Meta-store build.**
+
+- **The clean build is installed and verified clean.** `installerPackageName=com.oculus.ocms`
+  (installed by the Oculus store client — provenance evidence, not just absence-of-tells),
+  v87 / 1.10.15, single `base.apk`, no splits. `libfrda.so`, `libscript.so`, `libdobby.so`
+  and `libBootstrap.so` are **all absent** both from the extracted lib dir and from inside
+  the APK. The only extra natives are Meta's own `assets/lib/arm64-v8a/libxplat_perflogger_*`,
+  normal for a store build.
+- **The clean APK is captured** at `backups/clean-apk-2026-07-26/base.apk` —
+  150,667,047 bytes, sha256 `a4484afbc11133ec94850c97b0c18393f7cde332f204dfc7d7e3df3e4c457c6d`.
+  This is the patch input for Step 2. Re-pullable, but keep it: it is the known-clean baseline.
+- **Save data:** the store reinstall gave the app a new uid (`u0_a160` → `u0_a163`) and reset
+  its XMLs to defaults, so the previously-restored saves are gone *from the device*. They
+  remain intact in `backups/ktane-savedata-2026-07-26/` (7 XMLs). Restore after Step 2's
+  patched install, not before — another uninstall is coming.
+  - **`adb pull` of the files dir silently drops most XMLs.** It reported "6 files pulled,
+    0 skipped" while pulling only `playerSettings.xml` plus the `il2cpp` subdir. Pull save
+    XMLs **individually and check sizes**; do not trust the summary line.
+- **Unity version resolved: `2022.3.62f3`.** Confirmed by two independent authoritative
+  sources — `lib/arm64-v8a/libunity.so` (engine binary) and `assets/bin/Data/data.unity3d`
+  (the build's serialized assets) — agreeing with MelonLoader's own runtime report.
+  **Red herring:** `assets/bin/Data/unity default resources` reports `2022.3.54f1`; it is a
+  built-in editor asset whose version string lags the player. Ignore it.
+
+### Tooling now staged locally (all git-ignored)
+
+- `tools/lemoninstaller/` — LemonLoader **0.6.5.1** `lemoninstaller-win-x64.zip` extracted;
+  `tools/melon_data.zip` alongside it.
+- `tools/unity-deps/2022.3.62/libunity.so` — arm64-v8a, verified ELF `EM_AARCH64`.
+  **Note the accepted mismatch:** this binary reports `2022.3.62f1` vs the game's `f3`. The
+  deps repo only publishes 3-component tags (`2022.3.62`), so the patch letter is
+  interchangeable *by design* — assets are per-ABI `libunity.so.<abi>` files, **not** a zip
+  (the earlier "`<ver>.zip`" assumption 404s).
+- `external/ktanemodkit` — re-cloned (Qkrisi fork). It had been lost: `external/` is
+  git-ignored and was never committed, so "cloned (done)" in the converter plan did not
+  survive the session. Verified against the fresh clone: `ProjectVersion.txt` =
+  **2017.4.22f1**, and `AssetBundler.cs:72-78` hardcodes `StandaloneOSX`/`StandaloneWindows`
+  exactly as documented. **Undocumented second Standalone site:** `AssetBundler.cs:258`
+  calls `PlayerSettings.GetScriptingDefineSymbolsForGroup(BuildTargetGroup.Standalone)` —
+  the Android switch must change this too, not just the `target` property.
+
+### The headless patch invocation — recovered from the binary, not from memory
+
+It was genuinely lost (absent from the repo and from PowerShell history). Recovered by
+dumping metadata from the shipped `MelonLoader.Installer.Core.dll`:
+
+- `PatchArguments` — **parameterless ctor + 10 public *fields***: `TargetApkPath`,
+  `LibraryApkPath`, `ExtraSplitApkPaths`, `OutputApkDirectory`, `TempDirectory`,
+  `MelonDataPath`, `UnityDependenciesPath`, `UnityVersion`
+  (`AssetRipper.Primitives.UnityVersion?`), `PackageName`, `IsSplit`.
+- `Patcher(PatchArguments, IPatchLogger)` → `.Run()` → `bool`; `IPatchLogger.Log(message)`.
+- **Do not write this driver from the GitHub source.** Current master models
+  `PatchArguments` as *properties with a 10-arg constructor*; the shipped 0.6.5.1 binary
+  uses *fields with a default ctor*. Source-derived code will not compile against the DLL
+  we have. Our build is single-APK, so `IsSplit=false` and the split paths stay empty.
+
+### LemonLoader upstream, re-checked 2026-07-26
+
+- **Still no newer release: 0.6.5.1 (2025-03-14) remains newest**, and workflows were
+  deleted (2024-11-28) so there are still no CI artifacts. Building from source stays
+  rejected for the reasons above.
+- But the repo is **not abandoned**, which `HANDOFF` previously implied: `Fix SSL
+  certificates` and `Update AsmResolver` are dated **2026-07-08**, not part of the old 2024
+  batch. The SSL fix is worth remembering — our 0.6.5.1 binary predates it, so if the
+  patcher's dependency *download* step fails on certificates, pre-staging
+  `tools/unity-deps/` is the workaround (which is why it is already staged).
+- **New: `LemonLoader/PregeneratedInteropData`** (pushed 2026-07-08) ships prebuilt
+  Il2CppInterop proxy DLLs, explicitly because *"on Quest it can take a long time."* Two
+  implications: it targets `Il2CppAssemblyGenerator` — the exact step whose entry line never
+  printed — and it undercuts the claim that interop assemblies "only exist once a loader
+  boots on-device", which is what currently defers the converter's `Module.dll` recompile.
+  Caveat: only three hash-named zips exist (keyed to specific builds), so a KTaNE-Quest one
+  is almost certainly not among them — the *mechanism* is the value, not the contents. It
+  does **not** explain the hang itself: 0% CPU rules out slow generation.
+
+### Licensing, re-confirmed at larger scale
+
+A 600-repo sweep of `KtaneModules` found **4** repos carrying any license, and the only real
+SPDX one (`ModuleCloner`, MIT) is a tool, not a module. This reconfirms the 399/400 finding
+at 6× the sample. First conversion target is therefore chosen on simplicity, kept private in
+git-ignored `external/`, and nothing derived from it gets published.
+
+## Traps found the hard way (2026-07-26 evening) — read before any device work
+
+- **A launch with no controllers awake is silently blocked, and looks like a crash.** Horizon
+  OS intercepts it: `ActivityLaunchInterceptorController: RequiresControllersLaunchInterceptor`
+  → `dialogId=common_system_dialog_app_launch_blocked_controller_required`. **No app process
+  ever spawns**, so logcat has zero MelonLoader lines and zero Unity markers. This wasted one
+  full test cycle and reads exactly like a hard failure. It is a *third* member of the
+  headset-false-negative family alongside HMDUnmounted and resumed-process. **Verify a pid
+  exists (`pidof <pkg>`) before believing any capture.**
+- **The patcher DELETES the files you pass it.** `CleanUp` removes `Args.MelonDataPath` and
+  `Args.UnityDependenciesPath` — it assumes they were downloaded to temp. It ate the only
+  copies of `melon_data.zip` and the deps zip. **Keep originals in `tools/pristine/` and hand
+  the patcher disposable copies** (`tools/run1/`).
+- **`/sdcard/MelonLoader/<pkg>/` survives app uninstall** (it is not app-private). A stale
+  `net8/MelonLoader.dll` there can shadow a freshly patched one. `rm -rf` it before any test
+  that changes MelonLoader's own assemblies.
+- **`DetectUnityVersion` is broken on this APK — always pass `UnityVersion` explicitly.** Its
+  primary path reads `assets/bin/Data/globalgamemanagers`, which the Quest build does not
+  contain; the `data.unity3d` fallback then throws
+  `NotSupportedException: This stream from ZipArchiveEntry does not support seeking`
+  (AssetsTools seeks; a compressed zip entry stream cannot). Supplying the version makes the
+  step return early. This is a genuine LemonLoader 0.6.5.1 bug and would block the GUI too.
+- **The patch replaces the game's `libunity.so`** with MelonLoader's dependency build:
+  17,156,472 (`f3`) → 25,175,544 (`f1`). By design — it needs an unstripped `libunity` — but
+  the running engine then reports `2022.3.62f1` while the asset metadata says `f3`. Not a new
+  variable versus the repack session (that did the same), but a candidate factor if odd
+  behaviour shows up later.
+- Minor: MelonLoader logs `Game Arch: x64` on an arm64 device. Cosmetic as far as we know.
+
 ## Device / environment state
 
-- Quest 3, Android 14, developer mode on, connected over USB.
-- **The headset currently has the MelonLoader-patched build installed** (it hangs at
-  load). To restore the stock game: `adb uninstall com.steelcrategames.keeptalkingandnobodyexplodes`
-  then install `C:\RSL\Rookie\Keep Talking and Nobody Explodes v87+1.10.15 -VRP\com.steelcrategames.keeptalkingandnobodyexplodes.apk`.
-- Save data backed up to `backups/ktane-savedata-2026-07-26/` (git-ignored). Restore by
+- Quest 3, Android 14, developer mode on, connected over USB. Serial **`2G0YC1ZG4400R7`**
+  (model `Quest_3`).
+- **A second device is often attached.** The user's S26 Ultra connects over wireless
+  debugging (and appears *twice* — IP plus mDNS name), so bare `adb shell` fails with
+  "more than one device". **Always pin `adb -s 2G0YC1ZG4400R7`.**
+- **The headset now has the clean Meta-store build** (see above) — *not* the
+  MelonLoader-patched repack, and not the VRP repack. **Do not reinstall from
+  `C:\RSL\Rookie\...`**; that path is the repack and re-injects the Frida confound. The
+  store build is the baseline now, and `backups/clean-apk-2026-07-26/base.apk` is its copy.
+- Save data preserved in `backups/ktane-savedata-2026-07-26/` (git-ignored). Restore by
   pushing the XMLs back to `/sdcard/Android/data/<pkg>/files/`.
-- A probe mod may remain at `.../files/mods/CatnipProbe` — harmless.
-- Patching recipe that worked: LemonLoader's `MelonLoader.Installer.Core.dll` driven
-  headlessly (the shipped installer is a MAUI GUI). Unity deps for **2022.3.62** exist at
-  `LavaGang/MelonLoader.UnityDependencies`.
+- The `mods/` dir and the `CatnipProbe` probe mod are **gone** — wiped by the store
+  reinstall.
+- Patching recipe: LemonLoader's `MelonLoader.Installer.Core.dll` driven headlessly (the
+  shipped installer is a MAUI GUI) — API surface recorded above. Unity deps for
+  **2022.3.62** at `LavaGang/MelonLoader.UnityDependencies`, already staged.
 
 ## Mod sourcing (settled, no action needed yet)
 

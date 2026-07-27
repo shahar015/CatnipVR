@@ -1,20 +1,67 @@
 # HANDOFF — catnip
 
-**Last session:** 2026-07-25 → 2026-07-26 (evening)
+**Last session:** 2026-07-27
 **State:** P0 recon complete (GO). Core packaging slice built and merged (139 tests green).
 
-**The clean-build experiment is DONE and conclusive: the deadlock is NOT caused by Frida.**
-A clean Meta-store build, patched with LemonLoader 0.6.5.1, hangs at exactly the same place
-as the repack did. The patch pipeline is now reproducible code (`tools/patchdriver/`).
+**This session, in one paragraph:** ran the pending no-op experiment → **clean negative**
+(MelonLoader deadlocks even with both fixes disabled). Then, designing the Scotland2 pivot,
+a "will this pay off?" decomposition surfaced **gate 4**: running a module's C# logic under
+IL2CPP requires a *hosted managed runtime + Il2CppInterop ClassInjector* — which is exactly
+MelonLoader's architecture, and exactly the layer that deadlocked. Scotland2's native hook
+solves only the *easy* loader gates (1–3) and leaves gate 4's managed stack to be rebuilt
+from scratch. **So the decision changed: before committing to Scotland2, get a definitive
+verdict on WHY MelonLoader deadlocks** — fixable bug ⇒ MelonLoader delivers gates 1–4;
+structural ⇒ then build the stack ourselves on Scotland2 (or cut C# modules). Full reasoning:
+`docs/superpowers/specs/2026-07-27-catnip-gate4-and-melonloader-diagnosis.md`.
 
-**One experiment is built, installed, and awaiting a launch** (needs controllers awake +
-headset worn): both failing MelonLoader fixes are no-op'd, to test whether they are what
-deadlocks later Harmony patching. See "Pending experiment" below — resume in one command.
+**Next action: capture a native backtrace of the deadlock.** The unlock is a
+`debuggable=true` build (enables `run-as`/`lldb-server` on the non-rooted Quest). Built and
+validated **offline this session**: `devtools/axml_debuggable.py` flips `android:debuggable`
+in the *compiled* manifest (no apktool/internet needed), then zipalign + apksigner. The
+KTaNE manifest already declares `debuggable=false`, so it's a 4-byte in-place flip — verified
+by aapt2 (`application-debuggable`) and a byte-identical round-trip self-test. **The build is
+ready but NOT yet installed (headset was disconnected).** See the runbook below.
 
-Converter track is still Unity-gated; Unity 2022.3.62f3 was being installed.
+- **No-op experiment evidence:** LemonLoader 0.6.5.1 still stops at `0 Plugins loaded.`
+  (`Loading Il2CppAssemblyGenerator...` never prints). Genuine deadlock: `/proc/<pid>/stat`
+  byte-identical across 6s (`state=S utime=393 stime=56 threads=49`), 0% CPU, zero
+  exceptions in logcat. Refutes the leaked-lock hypothesis (no throw ⇒ no lock to leak).
+- Scotland2 remains the documented fallback **if the verdict is structural** — not the
+  immediate next step. Clean-build experiment already ruled out Frida.
+
+Converter track is still Unity-gated; Unity 2022.3.62f3 install pending.
 
 Read `CLAUDE.md` first for constraints and device gotchas. This file is *what happened
 and what to do next*.
+
+## Next-session runbook — install debuggable build, capture backtrace
+
+Needs the headset (controllers awake + worn). All tooling is offline/local; the
+`debuggable.apk` staged in scratchpad is **this-PC-only** — on another PC, rebuild it:
+
+```bash
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+ADB="$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe"; S=2G0YC1ZG4400R7
+BT="$LOCALAPPDATA/Android/Sdk/build-tools/36.0.0"; JBR="/c/Program Files/Android/Android Studio/jbr/bin"
+PKG=com.steelcrategames.keeptalkingandnobodyexplodes
+# 1. pull the installed (deadlocking, debuggable=false) build
+"$ADB" -s $S pull "$("$ADB" -s $S shell pm path $PKG | tr -d '\r' | sed s/package://)" installed.apk
+# 2. flip debuggable in its manifest
+unzip -o installed.apk AndroidManifest.xml -d ex
+python devtools/axml_debuggable.py patch ex/AndroidManifest.xml ex/AndroidManifest.patched.xml
+#    (re-inject with a zip tool preserving per-entry compression; see prior session's python snippet)
+# 3. zipalign + sign (v3 verified good on Android 14; add --v2-signing-enabled true if install complains)
+"$BT/zipalign.exe" -p -f 4 debuggable-unsigned.apk aligned.apk
+"$JBR/java.exe" -jar "$BT/lib/apksigner.jar" sign --ks ks --ks-key-alias catnip \
+   --ks-pass pass:android --key-pass pass:android --out debuggable.apk aligned.apk
+# 4. install (wipes saves — user OK'd it) and reproduce
+"$ADB" -s $S uninstall $PKG; "$ADB" -s $S install debuggable.apk
+"$ADB" -s $S shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
+#    confirm pid + still hangs at "0 Plugins loaded." (Latest.log)
+# 5. backtrace: run-as $PKG cat /proc/<pid>/task/*/{comm,syscall,wchan}  then push NDK lldb-server
+#    and `thread backtrace all`; OR run-as $PKG kill -6 <pid> for a debuggerd tombstone.
+# 6. verdict: fixable bug vs structural (MonoMod misdetecting CoreCLR-on-Android as Mono).
+```
 
 ---
 
@@ -187,9 +234,12 @@ prefab wiring, and registration, the two service stubs could plausibly be patche
 > below), and specifies obtaining a *clean* store APK rather than the VRP repack that the
 > "restore stock game" note under Device state points at.
 
-0. **START HERE: run the pending no-op experiment.** It is already built and installed; it
-   needs only controllers awake + headset worn. One launch decides whether MelonLoader is
-   salvageable. See "Pending experiment" above.
+0. ~~START HERE: run the pending no-op experiment.~~ **DONE 2026-07-27 — clean negative.**
+   MelonLoader still deadlocks with both fixes no-op'd. **But gate-4 analysis (see the
+   2026-07-27 spec) shows running module C# needs MelonLoader's exact managed stack, so
+   the path is NOT the Scotland2 spike yet — it's the native-backtrace diagnosis** (step 2,
+   now unblocked: the `debuggable=true` build is built via `devtools/axml_debuggable.py`).
+   Scotland2 (step 3) only if the verdict is structural. Follow the "Next-session runbook".
 1. ~~Remove the Frida confound.~~ **DONE, and it was not the cause** — see the verdict above.
 2. **Native backtraces are now warranted but currently blocked.** `debuggerd -b <pid>` refuses
    (`root is required`), the Quest is not rooted, and the app is not debuggable so `run-as`
@@ -255,22 +305,38 @@ operation (`MelonHarmonyEarlyInit`) block forever — which matches 0% CPU with 
 and loads `libcoreclr.so`. If MonoMod is misdetecting CoreCLR-on-Android as Mono, that is a
 structural problem and a strong lead in its own right (unverified — needs checking).
 
-### Pending experiment (built, installed, NOT yet run)
+### Pending experiment — RESOLVED 2026-07-27: clean negative, Scotland2 pivot confirmed
 
 Both failing fixes were no-op'd with Mono.Cecil (`tools/interopfix/`, `--noop` mode) and
-baked into a patched APK, which **is installed on the headset now**. Neither fix works today
-(both throw and are caught), so disabling them forfeits nothing that currently functions.
+baked into a patched APK. **Outcome: still stops at `0 Plugins loaded.`** — the fixes are
+**not** the cause. Full run evidence (device `2G0YC1ZG4400R7`, pid 28736, 17:05):
 
-- Patched `MelonLoader/net8/MelonLoader.dll`: 829,952 → 717,824 bytes. The shrink is Cecil
-  dropping the embedded PDB; harmless (costs stack-trace line numbers only).
-- APK: `scratchpad/patchwork2/out/base.apk`, verified to contain the 717,824-byte DLL.
-- **To resume:** wake the controllers, wear the headset, force-stop + launch, and grep for
-  `Loading Il2CppAssemblyGenerator...`.
-  - **prints** → leaked-lock theory confirmed; MelonLoader is viable without forking
-    anything. `ClassInjector` then still needs a real fix before the bridge can inject
-    module types (it is the type-injection API).
-  - **still stops at `0 Plugins loaded.`** → these fixes are not the cause. That is a clean
-    negative, and the Scotland2 pivot becomes evidence-backed rather than a guess.
+- Real cold start: pid spawned, controllers awake + headset worn, no launch-interceptor
+  block. MelonLoader booted its banner (`Il2cpp · 2022.3.62f3 · net8 · Preferences
+  Loaded! · 0 Plugins loaded.`) then froze — **`Loading Il2CppAssemblyGenerator...` never
+  printed**, identical to the repack and clean-build sessions.
+- **Genuine deadlock, not slow:** `/proc/28736/stat` byte-identical across 6s
+  (`state=S utime=393 stime=56 threads=49`), 0% CPU, all 49 threads sleeping. `Latest.log`
+  frozen at 29 lines.
+- **Zero MelonLoader exceptions in logcat** — with the fixes no-op'd, `DotnetAssemblyLoad
+  ContextFix` / `Il2CppInteropFixes` don't run, so nothing throws. Only Oculus system noise
+  (DNS failures for `graph.oculus.com`; WiFi offline — irrelevant, 0% CPU rules out a
+  download stall).
+
+**What this refutes:** the leaked-MonoMod-lock hypothesis. No throw ⇒ no lock to leak, yet
+it hangs at the same point ⇒ the hang is downstream of / independent of those two fixes
+(in `Core.Initialize()`'s trailing events or inside `MelonModule.Load`). Surviving lead:
+MonoMod misdetecting CoreCLR-on-Android as Mono (`MonoRuntime` frame under a `net8` runtime)
+— structural, in a binary 16 months behind its source, whose fork was already rejected.
+
+- Build artifacts (git-ignored, still on disk if needed for a native backtrace later):
+  patched `MelonLoader/net8/MelonLoader.dll` 829,952 → 717,824 bytes (Cecil dropped the
+  PDB; harmless); APK `scratchpad/patchwork2/out/base.apk`. The patched APK remains
+  installed on the headset (`installerPackageName=null`, `libBootstrap.so`+`libdobby.so`
+  present in `lib/arm64`).
+- **Optional, not taken:** `android:debuggable="true"` via the patch pipeline → `run-as` +
+  `lldb-server` for a native backtrace of the exact hang frame. The pivot decision does not
+  require it; kept as a cheap confirmation option if MelonLoader is ever revisited.
 
 ## How the clean build got here
 

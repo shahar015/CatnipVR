@@ -84,10 +84,24 @@ Hard-won lessons. Ignoring these produces confident wrong conclusions.
 - **`am force-stop` then relaunch, and confirm boot lines appear** (`MemoryManager`,
   `ApplicationInfo`, `Built from`). A resumed process logs no boot sequence, so a
   capture can look empty when nothing actually restarted.
+- **A launch with no controllers awake is silently blocked and reads like a crash** —
+  Horizon OS's `RequiresControllersLaunchInterceptor` fires, *no app process spawns*, and
+  logcat has zero Unity/MelonLoader lines. Verify a pid exists (`pidof <pkg>`) before
+  trusting any capture. Third member of the false-negative family with HMDUnmounted and
+  resumed-process.
 - `/sdcard` is **case-insensitive** — `mods` and `Mods` are one directory.
-- `adb` lives at `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`.
-- Reinstalling a re-signed APK requires an uninstall, which **wipes save data**. Back up
-  `/sdcard/Android/data/<pkg>/files` first.
+- `adb` lives at `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`. On Windows Git Bash,
+  `/sdcard/...` args get mangled into Windows paths — prefix adb-shell commands with
+  `export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'`. Pin the serial (`adb -s <serial>`);
+  a second device (the user's phone) often attaches over wireless debugging.
+- Reinstalling a re-signed APK requires an uninstall, which **wipes save data**. The user
+  has confirmed on-device KTaNE save loss is acceptable — their real progress lives on the
+  SteamVR/PC copy — so an uninstall-reinstall need not block on a save backup (back up as
+  courtesy, not a gate).
+- **No `java` on PATH, but Android Studio's bundled JRE works** for `apksigner`/`apktool`:
+  `"/c/Program Files/Android/Android Studio/jbr/bin/java.exe"`. NDK `lldb-server` (aarch64)
+  for native backtraces of a **debuggable** build lives under
+  `…/Sdk/ndk/<ver>/toolchains/llvm/prebuilt/windows-x86_64/lib/clang/*/lib/linux/aarch64/`.
 
 ## Reverse engineering the game
 

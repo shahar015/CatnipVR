@@ -70,3 +70,25 @@ output is smaller and stack traces lose line numbers — harmless.
 
 Local input dirs (`in/`, `allnet8/`) are git-ignored: they hold extracted third-party
 binaries and must not be committed.
+
+## axml_debuggable.py
+
+Pure-Python (3.x, no deps), offline editor for a **compiled** binary `AndroidManifest.xml`.
+Inserts/flips `android:debuggable="true"` — the unlock for `run-as`/`lldb-server` on a
+non-rooted Quest. Written for the MelonLoader-deadlock native backtrace when apktool/internet
+weren't available.
+
+```bash
+python devtools/axml_debuggable.py selftest <AndroidManifest.xml>   # byte-identical round-trip check
+python devtools/axml_debuggable.py patch <in.xml> <out.xml>         # set debuggable=true
+```
+
+It parses the AXML chunk stream and re-serializes. KTaNE's manifest already declares
+`debuggable=false`, so `patch` is a 4-byte in-place value flip (no re-index); it also handles
+the insert case (new string + resource-map entry + attribute, with ref re-indexing) as a
+fallback. Always run `selftest` first — a byte-identical round-trip validates the
+parser/serializer before you trust a mutation. Verify the result with
+`aapt2 dump xmltree --file AndroidManifest.xml <apk>`. To rebuild an installable APK: re-inject
+the manifest (preserve per-entry zip compression), `zipalign -p -f 4`, then `apksigner` with
+Android Studio's JBR `java` (v3 signature installs fine on Android 14). Full recipe is in
+`HANDOFF.md`'s next-session runbook.
